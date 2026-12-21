@@ -1,0 +1,12 @@
+[package]
+name = "formatcube-image"
+description = "格式魔方的图片转换引擎：目前提供转 JPG 的真实编码能力。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+formatcube-core.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "rayon", "tiff", "webp"] }
+

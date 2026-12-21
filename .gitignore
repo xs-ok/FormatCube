@@ -1,0 +1,9 @@
+/target
+**/*.rs.bk
+*.pdb
+.idea/
+.vscode/
+
+# 本机启动脚本（含中文名的变体）
+*仓库管理入口.vbs
+测试入口.cmd

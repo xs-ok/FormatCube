@@ -1,0 +1,11 @@
+[package]
+name = "formatcube-media"
+description = "格式魔方的音视频转换引擎：FFmpeg 探测、媒体信息读取与 MP4 参数构建。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde_json = "1.0"
+

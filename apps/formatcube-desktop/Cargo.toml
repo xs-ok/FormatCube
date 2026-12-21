@@ -1,0 +1,24 @@
+[package]
+name = "formatcube-desktop"
+description = "格式魔方 / FormatCube 的 Windows 桌面界面（egui）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "formatcube"
+path = "src/main.rs"
+
+[features]
+# 仅用于开发时离线渲染界面截图：用 Glow 后端渲染前两帧后保存 PNG 并退出。
+# 用法：设置 EFRAME_SCREENSHOT_TO=路径.png 后运行带该特性的构建。
+screenshot = ["eframe/__screenshot", "eframe/glow"]
+
+[dependencies]
+eframe.workspace = true
+formatcube-core.workspace = true
+formatcube-image.workspace = true
+formatcube-media.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+rfd.workspace = true

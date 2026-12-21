@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/formatcube-core",
+    "crates/formatcube-image",
+    "crates/formatcube-media",
+    "apps/formatcube-desktop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.95"
+authors = ["FormatCube contributors"]
+
+[workspace.dependencies]
+eframe = "0.38.1"
+rfd = { version = "0.18.0", default-features = false, features = ["common-controls-v6"] }
+formatcube-core = { path = "crates/formatcube-core" }
+formatcube-image = { path = "crates/formatcube-image" }
+formatcube-media = { path = "crates/formatcube-media" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

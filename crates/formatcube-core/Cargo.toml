@@ -1,0 +1,10 @@
+[package]
+name = "formatcube-core"
+description = "格式魔方的核心模型：分类、转换目录与文件识别，不依赖任何 GUI。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
