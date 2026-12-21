@@ -63,9 +63,12 @@ impl FormatCubeApp {
             );
             ui.add_space(24.0);
             ui.label(
-                RichText::new("格式魔方 FormatCube · v0.1.0 · MIT 许可")
-                    .font(theme::regular(12.0))
-                    .color(theme::MUTED),
+                RichText::new(format!(
+                    "格式魔方 FormatCube · v{} · MIT 许可",
+                    env!("CARGO_PKG_VERSION")
+                ))
+                .font(theme::regular(12.0))
+                .color(theme::MUTED),
             );
             ui.add_space(24.0);
         });

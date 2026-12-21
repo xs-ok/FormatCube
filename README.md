@@ -24,6 +24,18 @@
 | --- | --- |
 | ![转为MP3](docs/screenshots/convert-mp3.png) | ![工作台文件列表](docs/screenshots/workbench-files.png) |
 
+## 下载与安装
+
+- [GitHub Releases](https://github.com/xs-ok/FormatCube/releases)
+- [CNB 镜像发布页](https://cnb.cool/xsok/FormatCube/-/releases)
+
+每个正式版提供两个文件：
+
+- `FormatCube-vX.Y.Z-setup.exe`：安装版。按当前用户安装，无需管理员权限；会自动检测之前安装的位置并覆盖更新，程序正在运行时会询问是否关闭后继续。
+- `FormatCube-vX.Y.Z-portable.zip`：便携版。解压后直接双击`FormatCube.exe`运行，无需安装。
+
+发布页同时提供`SHA256SUMS.txt`，可用于核对下载文件的完整性。预发布版本只发布到GitHub Releases，CNB镜像只同步正式版。
+
 ## 快速开始
 
 ### 运行程序
@@ -166,9 +178,12 @@ MP4和MP3不会覆盖已有文件，同名时自动编号。JPG可在“同名�
 ```powershell
 cargo test --workspace
 cargo build -p formatcube-desktop --release
+.\scripts\package-windows.ps1
 ```
 
 当前共53个测试，覆盖图片编码、背景色与透明检测、MP4参数与HDR滤镜链、MP3转换、硬件编码器选择、后台任务取消与同名文件处理等。
+
+发版时，先编辑`CHANGELOG.md`的`[Unreleased]`段落并提交，然后在仓库管理入口选择菜单4。脚本会更新`Cargo.toml`版本、归档更新日志、运行检查和测试、提交并创建`v*`标签。GitHub Actions生成安装包和便携包并发布GitHub Release；Release就绪后，脚本再把标签推送到CNB触发镜像发布。
 
 ## 许可
 

@@ -1,0 +1,39 @@
+# CNB 云原生构建：只做 GitHub Release 的镜像发布。
+# 管理脚本会在 GitHub Release 就绪后才推送 CNB 标签，因此这里直接下载即可。
+# 正式版（不带 -rc 等预发布后缀）才会由管理脚本推送到 CNB。
+$:
+  tag_push:
+    - name: mirror-github-release
+      stages:
+        - name: download-assets
+          image: alpine:3.20
+          script: |
+            set -eu
+            apk add --no-cache curl ca-certificates
+            VERSION="${CNB_BRANCH#v}"
+            TAG="${CNB_BRANCH}"
+            mkdir -p dist
+            awk -v ver="$VERSION" '
+              index($0, "## [" ver "]") == 1 { inside = 1; next }
+              inside && /^## \[/ { exit }
+              inside { print }
+            ' CHANGELOG.md > release-notes.md
+            if [ ! -s release-notes.md ]; then
+              echo "CHANGELOG.md 中没有 ${VERSION} 的更新说明" >&2
+              exit 1
+            fi
+            BASE="https://github.com/xs-ok/FormatCube/releases/download/${TAG}"
+            for name in "FormatCube-${VERSION}-setup.exe" "FormatCube-${VERSION}-portable.zip" "SHA256SUMS.txt"; do
+              curl -fsSL --retry 12 --retry-delay 10 --connect-timeout 20 -o "dist/${name}" "${BASE}/${name}"
+            done
+            (cd dist && sha256sum -c SHA256SUMS.txt)
+        - name: create-release
+          type: git:release
+          options:
+            descriptionFromFile: release-notes.md
+            latest: true
+        - name: upload-attachments
+          image: cnbcool/attachments:latest
+          settings:
+            attachments:
+              - ./dist/*

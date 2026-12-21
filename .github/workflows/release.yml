@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate version and extract release notes
+        id: prep
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "${{ github.ref_name }}"
+          $version = $tag -replace '^v', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "标签格式不正确：$tag"
+          }
+          $cargo = Get-Content -LiteralPath 'Cargo.toml' -Raw -Encoding UTF8
+          if ($cargo -notmatch '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+            throw 'Cargo.toml 中找不到 [workspace.package] version'
+          }
+          if ($Matches[1] -ne $version) {
+            throw "标签 $tag 与 Cargo.toml 版本 $($Matches[1]) 不一致"
+          }
+          $notes = & ./scripts/release-notes.ps1 -Version $version
+          $notes | Set-Content -LiteralPath release-notes.md -Encoding utf8
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "版本：$version"
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Install NSIS
+        shell: pwsh
+        run: choco install nsis -y --no-progress
+      - name: Build setup.exe and portable.zip
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Version ${{ steps.prep.outputs.version }} -DistPath dist
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/FormatCube-${{ steps.prep.outputs.version }}-setup.exe
+            dist/FormatCube-${{ steps.prep.outputs.version }}-portable.zip
+            dist/SHA256SUMS.txt
+          body_path: release-notes.md
+          prerelease: ${{ contains(github.ref_name, '-') }}
+
