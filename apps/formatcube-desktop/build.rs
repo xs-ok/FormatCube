@@ -11,8 +11,6 @@ fn main() {
         resource.set("LegalCopyright", "MIT License");
         resource.set("FileVersion", env!("CARGO_PKG_VERSION"));
         resource.set("ProductVersion", env!("CARGO_PKG_VERSION"));
-        resource
-            .compile()
-            .expect("嵌入 Windows 图标与版本资源失败");
+        resource.compile().expect("嵌入 Windows 图标与版本资源失败");
     }
 }

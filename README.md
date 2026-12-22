@@ -32,9 +32,9 @@
 每个正式版提供两个文件：
 
 - `FormatCube-vX.Y.Z-setup.exe`：安装版。按当前用户安装，无需管理员权限；会自动检测之前安装的位置并覆盖更新，程序正在运行时会询问是否关闭后继续。
-- `FormatCube-vX.Y.Z-portable.zip`：便携版。解压后直接双击`FormatCube.exe`运行，无需安装。
+- `FormatCube-vX.Y.Z-portable.zip`：便携版。压缩包内是`FormatCube`文件夹，解压后进入该文件夹直接双击`FormatCube.exe`运行，无需安装。
 
-发布页同时提供`SHA256SUMS.txt`，可用于核对下载文件的完整性。预发布版本只发布到GitHub Releases，CNB镜像只同步正式版。手动指定的外部程序路径保存在`%APPDATA%\FormatCube\tools.ini`，重新安装或升级安装时会继续保留；卸载时会显示“保留配置文件”选项，默认勾选，取消勾选后才会移除该配置。
+发布页同时提供`SHA256SUMS.txt`，可用于核对下载文件的完整性。预发布版本只发布到GitHub Releases，CNB镜像只同步正式版。安装版手动指定的外部程序路径保存在`%APPDATA%\FormatCube\tools.ini`，重新安装或升级安装时会继续保留；卸载时会显示“保留配置文件”选项，默认勾选，取消勾选后才会移除该配置。便携版的手动路径保存在`FormatCube.exe`同目录的`tools.ini`，整个文件夹可以直接复制带走。
 
 ## 快速开始
 
@@ -181,7 +181,7 @@ cargo build -p formatcube-desktop --release
 .\scripts\package-windows.ps1
 ```
 
-当前共55个测试，覆盖图片编码、背景色与透明检测、MP4参数与HDR滤镜链、MP3转换、硬件编码器选择、后台任务取消、同名文件处理与外部程序路径设置等。
+当前共56个测试，覆盖图片编码、背景色与透明检测、MP4参数与HDR滤镜链、MP3转换、硬件编码器选择、后台任务取消、同名文件处理与外部程序路径设置等。
 
 发版时，先编辑`CHANGELOG.md`的`[Unreleased]`段落并提交，然后在仓库管理入口选择菜单4。脚本会更新`Cargo.toml`版本、归档更新日志、运行检查和测试、提交并创建`v*`标签。GitHub Actions生成安装包和便携包并发布GitHub Release；Release就绪后，脚本再把标签推送到CNB触发镜像发布。
 

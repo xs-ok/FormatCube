@@ -1,8 +1,7 @@
 ﻿[CmdletBinding()]
 param(
     [string]$Version = '',
-    [string]$DistPath = '',
-    [switch]$SkipBuild
+    [string]$DistPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,33 +33,41 @@ if (-not $DistPath) {
 }
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
 
-$stage = Join-Path $dist 'portable'
-if (Test-Path -LiteralPath $stage) {
-    Remove-Item -LiteralPath $stage -Recurse -Force
+$portableRoot = Join-Path $dist 'portable-stage'
+$portableFolder = Join-Path $portableRoot 'FormatCube'
+$setupStage = Join-Path $dist 'setup-stage'
+foreach ($dir in @($portableRoot, $setupStage)) {
+    if (Test-Path -LiteralPath $dir) {
+        Remove-Item -LiteralPath $dir -Recurse -Force
+    }
 }
-New-Item -ItemType Directory -Path $stage -Force | Out-Null
-
-if (-not $SkipBuild) {
-    $oldPreference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    & cargo build --release -p formatcube-desktop --locked
-    $buildExit = $LASTEXITCODE
-    $ErrorActionPreference = $oldPreference
-    if ($buildExit -ne 0) { throw 'cargo build 失败' }
-}
+New-Item -ItemType Directory -Path $portableFolder -Force | Out-Null
+New-Item -ItemType Directory -Path $setupStage -Force | Out-Null
 
 $builtExe = Join-Path $root 'target\release\formatcube.exe'
-if (-not (Test-Path -LiteralPath $builtExe)) {
-    throw "找不到编译结果：$builtExe"
+$oldPreference = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    # 便携版使用独立的便携构建：设置文件放在 exe 同目录。
+    & cargo build --release -p formatcube-desktop --locked --features portable
+    if ($LASTEXITCODE -ne 0) { throw 'cargo build（便携版）失败' }
+    if (-not (Test-Path -LiteralPath $builtExe)) { throw "找不到编译结果：$builtExe" }
+    Copy-Item -LiteralPath $builtExe -Destination (Join-Path $portableFolder 'FormatCube.exe') -Force
+
+    # 安装版使用默认构建：设置文件放在 %APPDATA%。
+    & cargo build --release -p formatcube-desktop --locked
+    if ($LASTEXITCODE -ne 0) { throw 'cargo build（安装版）失败' }
+    if (-not (Test-Path -LiteralPath $builtExe)) { throw "找不到编译结果：$builtExe" }
+    Copy-Item -LiteralPath $builtExe -Destination (Join-Path $setupStage 'FormatCube.exe') -Force
+} finally {
+    $ErrorActionPreference = $oldPreference
 }
-$stagedExe = Join-Path $stage 'FormatCube.exe'
-Copy-Item -LiteralPath $builtExe -Destination $stagedExe -Force
 
 $portableZip = Join-Path $dist ("FormatCube-$Version-portable.zip")
 if (Test-Path -LiteralPath $portableZip) {
     Remove-Item -LiteralPath $portableZip -Force
 }
-Compress-Archive -LiteralPath $stagedExe -DestinationPath $portableZip -CompressionLevel Optimal
+Compress-Archive -LiteralPath $portableFolder -DestinationPath $portableZip -CompressionLevel Optimal
 
 $setupFile = Join-Path $dist ("FormatCube-$Version-setup.exe")
 if (Test-Path -LiteralPath $setupFile) {
@@ -88,7 +95,7 @@ if (-not (Test-Path -LiteralPath $nsi)) {
 }
 $oldPreference = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
-& $makensis '/V2' "/DAPP_DIR=$stage" "/DOUT_FILE=$setupFile" "/DAPP_VER=$Version" $nsi
+& $makensis '/V2' "/DAPP_DIR=$setupStage" "/DOUT_FILE=$setupFile" "/DAPP_VER=$Version" $nsi
 $nsisExit = $LASTEXITCODE
 $ErrorActionPreference = $oldPreference
 if ($nsisExit -ne 0 -or -not (Test-Path -LiteralPath $setupFile)) {
@@ -102,7 +109,9 @@ $hashLines = foreach ($file in @($setupFile, $portableZip)) {
 $checksumFile = Join-Path $dist 'SHA256SUMS.txt'
 [System.IO.File]::WriteAllText($checksumFile, (($hashLines -join "`n") + "`n"), [System.Text.Encoding]::ASCII)
 
-Remove-Item -LiteralPath $stage -Recurse -Force
+foreach ($dir in @($portableRoot, $setupStage)) {
+    Remove-Item -LiteralPath $dir -Recurse -Force
+}
 
 Write-Host ''
 Write-Host "打包完成：$Version" -ForegroundColor Green

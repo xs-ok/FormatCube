@@ -17,6 +17,11 @@ impl ToolOverrides {
     }
 
     fn config_path() -> Option<PathBuf> {
+        if cfg!(feature = "portable") {
+            return std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|dir| dir.join("tools.ini")));
+        }
         let base = std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))?;
@@ -108,5 +113,19 @@ mod tests {
             ToolOverrides::parse("# comment\n\nunknown=value\nffmpeg = C:\\tools\\ffmpeg.exe\nsoffice=\n");
         assert_eq!(parsed.ffmpeg, Some(PathBuf::from(r"C:\tools\ffmpeg.exe")));
         assert_eq!(parsed.soffice, None);
+    }
+
+    #[test]
+    fn config_path_follows_the_build_flavor() {
+        let Some(path) = ToolOverrides::config_path() else {
+            return;
+        };
+        assert_eq!(path.file_name().and_then(|name| name.to_str()), Some("tools.ini"));
+        if cfg!(feature = "portable") {
+            let exe = std::env::current_exe().unwrap();
+            assert_eq!(path, exe.parent().unwrap().join("tools.ini"));
+        } else {
+            assert!(path.ends_with(Path::new("FormatCube").join("tools.ini")));
+        }
     }
 }

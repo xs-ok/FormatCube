@@ -14,6 +14,8 @@ path = "src/main.rs"
 # 仅用于开发时离线渲染界面截图：用 Glow 后端渲染前两帧后保存 PNG 并退出。
 # 用法：设置 EFRAME_SCREENSHOT_TO=路径.png 后运行带该特性的构建。
 screenshot = ["eframe/__screenshot", "eframe/glow"]
+# 便携版：设置文件放在 exe 同目录，而不是 %APPDATA%。
+portable = []
 
 [build-dependencies]
 winresource = "0.1.34"
