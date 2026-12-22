@@ -11,10 +11,11 @@ use formatcube_core::{Category, TargetEntry, format_size};
 use crate::app::{FormatCubeApp, JpgStatus, Page};
 use crate::color;
 use crate::icons::{self, Glyph};
+use crate::pages::image_size;
 use crate::theme;
 use crate::widgets::{self, BannerKind, DropZone, RowPill};
 
-const JPG_SOURCE_EXTS: &[&str] = &["png", "webp", "bmp", "tif", "tiff", "gif"];
+const JPG_SOURCE_EXTS: &[&str] = &["png", "webp", "bmp", "tif", "tiff", "gif", "svg"];
 
 fn field_label(ui: &mut Ui, text: &str) {
     ui.label(
@@ -91,7 +92,7 @@ impl FormatCubeApp {
         }
         let picked = rfd::FileDialog::new()
             .set_title("选择要转为 JPG 的图片 · 格式魔方")
-            .add_filter("支持的图片（PNG、WebP、BMP、TIFF、GIF）", JPG_SOURCE_EXTS)
+            .add_filter("支持的图片（PNG、WebP、BMP、TIFF、GIF、SVG）", JPG_SOURCE_EXTS)
             .pick_files();
         if let Some(paths) = picked {
             self.add_to_jpg(paths);
@@ -153,7 +154,7 @@ impl FormatCubeApp {
         } else if has_files {
             "拖入或点击选择文件"
         } else {
-            "或点击选择文件 · 支持 PNG、WebP、BMP、TIFF、GIF"
+            "或点击选择文件 · 支持 PNG、WebP、BMP、TIFF、GIF、SVG"
         };
         let response = widgets::drop_zone(
             ui,
@@ -389,6 +390,10 @@ impl FormatCubeApp {
         let mut color_panel_open = self.jpg_color_panel_open;
         let mut color_area: Option<Rect> = None;
         let show_background = self.jpg_entries.iter().any(|entry| entry.has_transparency);
+        let has_vector = self
+            .jpg_entries
+            .iter()
+            .any(|entry| entry.file.format.eq_ignore_ascii_case("SVG"));
         let output_dir_text: Option<String> =
             self.jpg_output_dir.as_ref().map(|dir| dir.display().to_string());
         let options = &mut self.jpg_options;
@@ -426,28 +431,14 @@ impl FormatCubeApp {
 
                     // 尺寸
                     field_label(ui, "尺寸");
-                    widgets::segmented(
-                        ui,
-                        "jpg-sizing",
-                        &["保持原始", "按最长边缩放"],
-                        &mut options.sizing,
-                    );
+                    widgets::segmented(ui, "jpg-sizing", &["保持原始", "自定义尺寸"], &mut options.sizing);
                     if options.sizing == 1 {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("最长边")
-                                    .font(theme::regular(12.5))
-                                    .color(theme::TEXT_SECONDARY),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.add(
-                                    DragValue::new(&mut options.max_long_edge)
-                                        .range(64..=16384)
-                                        .speed(1.0)
-                                        .suffix(" px"),
-                                );
-                            });
-                        });
+                        ui.add_space(2.0);
+                        image_size::size_fields(ui, "jpg-custom-size", &mut options.custom_size);
+                    } else if has_vector {
+                        ui.add_space(2.0);
+                        field_label(ui, "矢量图尺寸");
+                        image_size::size_fields(ui, "jpg-vector-size", &mut options.vector_size);
                     }
                     ui.add_space(4.0);
 

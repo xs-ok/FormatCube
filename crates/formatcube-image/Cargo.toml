@@ -9,4 +9,4 @@ rust-version.workspace = true
 [dependencies]
 formatcube-core.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "rayon", "tiff", "webp"] }
-
+resvg = "0.51.0"

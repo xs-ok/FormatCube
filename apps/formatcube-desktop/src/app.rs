@@ -12,7 +12,7 @@ use formatcube_core::{
     Category, FileKind, ToolProbe, category_targets, detect_kind, find_target, format_label, format_size,
     probe_ffmpeg, probe_soffice,
 };
-use formatcube_image::JpegOptions as EngineJpegOptions;
+use formatcube_image::{JpegOptions as EngineJpegOptions, SizeSpec};
 use formatcube_media::{HardwareProbes, Mp3Options, Mp4Options};
 
 use crate::convert::{ConflictPolicy, ConvertEvent, ConvertOutcome, JpegJob, spawn_jpeg_batch};
@@ -123,7 +123,10 @@ impl FileItem {
 pub struct JpgOptions {
     pub quality: u8,
     pub sizing: usize,
-    pub max_long_edge: u32,
+    /// 自定义尺寸，普通位图和矢量图共用。
+    pub custom_size: SizeSpec,
+    /// 保持原始尺寸时，矢量图片单独使用的输出尺寸；不影响普通位图。
+    pub vector_size: SizeSpec,
     pub conflict: usize,
     /// 透明区域合成用的背景色（RGB）。
     pub background: [u8; 3],
@@ -136,7 +139,16 @@ impl Default for JpgOptions {
         Self {
             quality: 80,
             sizing: 0,
-            max_long_edge: 1920,
+            custom_size: SizeSpec {
+                width: 1920,
+                height: 1080,
+                keep_aspect: true,
+            },
+            vector_size: SizeSpec {
+                width: 1024,
+                height: 1024,
+                keep_aspect: true,
+            },
             conflict: 0,
             background: [255, 255, 255],
             output_mode: 0,
@@ -146,9 +158,15 @@ impl Default for JpgOptions {
 
 impl JpgOptions {
     pub fn to_engine(&self) -> EngineJpegOptions {
+        let (raster_size, vector_size) = if self.sizing == 1 {
+            (Some(self.custom_size), self.custom_size)
+        } else {
+            (None, self.vector_size)
+        };
         EngineJpegOptions {
             quality: self.quality,
-            max_long_edge: (self.sizing == 1).then_some(self.max_long_edge),
+            raster_size,
+            vector_size,
             background: self.background,
         }
     }
@@ -303,7 +321,11 @@ impl FormatCubeApp {
                 match mode.as_str() {
                     "resize" => {
                         app.jpg_options.sizing = 1;
-                        app.jpg_options.max_long_edge = 1280;
+                        app.jpg_options.custom_size = SizeSpec {
+                            width: 1280,
+                            height: 720,
+                            keep_aspect: true,
+                        };
                     }
                     "overwrite" => {
                         app.jpg_options.conflict = 2;
@@ -500,8 +522,9 @@ impl FormatCubeApp {
             }
             self.jpg_entries.push(JpgEntry::pending(item));
         }
-        self.jpg_notice = (ignored > 0)
-            .then(|| format!("已忽略 {ignored} 个不支持的文件：需要 PNG、WebP、BMP、TIFF 或 GIF 图片。"));
+        self.jpg_notice = (ignored > 0).then(|| {
+            format!("已忽略 {ignored} 个不支持的文件：需要 PNG、WebP、BMP、TIFF、GIF 或 SVG 图片。")
+        });
         ignored
     }
 
@@ -1276,17 +1299,18 @@ mod tests {
         let webp = dir.file("b.webp");
         let jpg = dir.file("c.jpg");
         let mp4 = dir.file("d.mp4");
+        let svg = dir.file("e.svg");
         let mut app = FormatCubeApp::default_state();
         app.page = Page::Target("image-jpg");
 
-        let ignored = app.add_to_jpg(vec![png, webp, jpg, mp4]);
+        let ignored = app.add_to_jpg(vec![png, webp, jpg, mp4, svg]);
         assert_eq!(ignored, 2);
         let formats: Vec<_> = app
             .jpg_entries
             .iter()
             .map(|entry| entry.file.format.as_str())
             .collect();
-        assert_eq!(formats, ["PNG", "WEBP"]);
+        assert_eq!(formats, ["PNG", "WEBP", "SVG"]);
         assert!(app.jpg_notice.as_deref().unwrap().contains("2 个"));
     }
 
@@ -1303,10 +1327,17 @@ mod tests {
         rgba.save(&transparent).unwrap();
 
         let mut app = FormatCubeApp::default_state();
-        app.add_to_jpg(vec![opaque, transparent]);
-        assert_eq!(app.jpg_entries.len(), 2);
+        let svg = dir.path.join("transparent.svg");
+        fs::write(
+            &svg,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect x="2" y="2" width="4" height="4" fill="#ff0000"/></svg>"##,
+        )
+        .unwrap();
+        app.add_to_jpg(vec![opaque, transparent, svg]);
+        assert_eq!(app.jpg_entries.len(), 3);
         assert!(!app.jpg_entries[0].has_transparency);
         assert!(app.jpg_entries[1].has_transparency);
+        assert!(app.jpg_entries[2].has_transparency);
     }
 
     #[test]
@@ -1360,7 +1391,12 @@ mod tests {
             options.to_engine(),
             EngineJpegOptions {
                 quality: 80,
-                max_long_edge: None,
+                raster_size: None,
+                vector_size: SizeSpec {
+                    width: 1024,
+                    height: 1024,
+                    keep_aspect: true,
+                },
                 background: [255, 255, 255],
             }
         );
@@ -1368,9 +1404,15 @@ mod tests {
         options.background = [20, 60, 200];
         assert_eq!(options.to_engine().background, [20, 60, 200]);
         options.sizing = 1;
-        options.max_long_edge = 1280;
+        options.custom_size = SizeSpec {
+            width: 1280,
+            height: 720,
+            keep_aspect: false,
+        };
+        let engine = options.to_engine();
+        assert_eq!(engine.raster_size, Some(options.custom_size));
+        assert_eq!(engine.vector_size, options.custom_size);
         options.conflict = 2;
-        assert_eq!(options.to_engine().max_long_edge, Some(1280));
         assert_eq!(options.conflict_policy(), ConflictPolicy::Overwrite);
         options.conflict = 1;
         assert_eq!(options.conflict_policy(), ConflictPolicy::Skip);

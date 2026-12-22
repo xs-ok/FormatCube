@@ -299,7 +299,6 @@ mod tests {
             jobs,
             JpegOptions {
                 quality: 85,
-                max_long_edge: None,
                 ..Default::default()
             },
             conflict,

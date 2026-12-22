@@ -1,6 +1,6 @@
 //! 图片转换引擎。
 //!
-//! 目前只有一个真实能力：把 PNG、WebP、BMP、TIFF、GIF 编码为 JPG。
+//! 目前可以把 PNG、WebP、BMP、TIFF、GIF、SVG 编码为 JPG。
 //! 这里不依赖 egui；后台线程、进度与取消由界面层负责编排。
 
 use std::fmt;
@@ -11,14 +11,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat, ImageReader, RgbImage};
+use resvg::{tiny_skia, usvg};
+
+/// 宽高尺寸设置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SizeSpec {
+    pub width: u32,
+    pub height: u32,
+    /// `true`：保持比例，宽×高作为边界；`false`：精确输出宽×高。
+    pub keep_aspect: bool,
+}
 
 /// 输出 JPG 的参数。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JpegOptions {
     /// JPEG 质量，1\~100，默认 80。
     pub quality: u8,
-    /// 限制最长边；`None` 表示保持原始尺寸，不放大。
-    pub max_long_edge: Option<u32>,
+    /// 普通位图的自定义输出尺寸；`None` 保持原始尺寸。
+    pub raster_size: Option<SizeSpec>,
+    /// SVG 的输出尺寸。只对 SVG 生效，非 SVG 会忽略。
+    pub vector_size: SizeSpec,
     /// 透明像素合成用的背景色（RGB）。不含透明通道的图片会自动忽略它。
     pub background: [u8; 3],
 }
@@ -27,10 +39,22 @@ impl Default for JpegOptions {
     fn default() -> Self {
         Self {
             quality: 80,
-            max_long_edge: None,
+            raster_size: None,
+            vector_size: SizeSpec {
+                width: 1024,
+                height: 1024,
+                keep_aspect: true,
+            },
             background: [255, 255, 255],
         }
     }
+}
+
+/// 通用图片解码参数。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DecodeOptions {
+    /// 仅对 SVG 生效：按宽×高渲染；`None` 使用 SVG 自身尺寸。
+    pub svg_size: Option<SizeSpec>,
 }
 
 /// 一次成功编码的结果。
@@ -65,20 +89,21 @@ impl fmt::Display for ConvertError {
 
 impl std::error::Error for ConvertError {}
 
-const MIN_LONG_EDGE: u32 = 16;
-const MAX_LONG_EDGE: u32 = 32_768;
+const MAX_IMAGE_LONG_EDGE: u32 = 8192;
 
-/// 把一张图片解码并写成 JPG。
+/// 统一图片解码入口。
 ///
-/// `output` 应当是调用方准备好的临时文件路径；成功返回后由调用方负责改名落盘。
-/// 透明像素会先与白色背景合成，因为 JPEG 不支持透明通道。
-pub fn encode_jpeg(
+/// 常规位图交给 `image` crate；SVG 交给 `resvg` 静态渲染为位图。
+/// 无论源格式是什么，返回值都可用于后续的缩放、透明处理和任意输出编码器。
+pub fn decode_image(
     input: &Path,
-    output: &Path,
-    options: &JpegOptions,
+    options: &DecodeOptions,
     cancel: &AtomicBool,
-) -> Result<JpegInfo, ConvertError> {
+) -> Result<DynamicImage, ConvertError> {
     check_cancel(cancel)?;
+    if is_svg(input) {
+        return render_svg(input, options.svg_size, cancel);
+    }
 
     let reader = ImageReader::open(input)
         .map_err(|err| ConvertError::message(format!("无法打开图片：{err}")))?
@@ -93,14 +118,115 @@ pub fn encode_jpeg(
     ) {
         return Err(ConvertError::message(format!("不支持的源格式：{format:?}")));
     }
-
     let image = reader
         .decode()
         .map_err(|err| ConvertError::message(format!("无法解码图片：{err}")))?;
     check_cancel(cancel)?;
+    Ok(image)
+}
+
+fn is_svg(input: &Path) -> bool {
+    input
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+}
+
+fn render_svg(
+    input: &Path,
+    target_size: Option<SizeSpec>,
+    cancel: &AtomicBool,
+) -> Result<DynamicImage, ConvertError> {
+    let data = fs::read(input).map_err(|err| ConvertError::message(format!("无法打开图片：{err}")))?;
+    let fonts = usvg::FontdbResolver::system();
+    let resolvers = usvg::Resolvers {
+        font: &fonts,
+        ..usvg::Resolvers::default()
+    };
+    let mut svg_options = usvg::Options::default();
+    svg_options.resources_dir = input.parent().map(Path::to_path_buf);
+    let tree = usvg::Tree::from_data(&data, &svg_options, &resolvers)
+        .map_err(|err| ConvertError::message(format!("SVG 解析失败：{err}")))?;
+    check_cancel(cancel)?;
+
+    let source_size = tree.size().to_int_size();
+    let source_width = source_size.width();
+    let source_height = source_size.height();
+    if source_width == 0 || source_height == 0 {
+        return Err(ConvertError::message("SVG 尺寸无效"));
+    }
+    let (width, height, scale_x, scale_y) = match target_size {
+        Some(spec) => {
+            let target_width = spec.width.clamp(1, MAX_IMAGE_LONG_EDGE);
+            let target_height = spec.height.clamp(1, MAX_IMAGE_LONG_EDGE);
+            if spec.keep_aspect {
+                let scale = (target_width as f32 / source_width as f32)
+                    .min(target_height as f32 / source_height as f32);
+                let width = ((source_width as f32 * scale).round() as u32).max(1);
+                let height = ((source_height as f32 * scale).round() as u32).max(1);
+                (width, height, scale, scale)
+            } else {
+                (
+                    target_width,
+                    target_height,
+                    target_width as f32 / source_width as f32,
+                    target_height as f32 / source_height as f32,
+                )
+            }
+        }
+        None => {
+            let longest = source_width.max(source_height);
+            let scale = if longest > MAX_IMAGE_LONG_EDGE {
+                MAX_IMAGE_LONG_EDGE as f32 / longest as f32
+            } else {
+                1.0
+            };
+            let width = ((source_width as f32 * scale).round() as u32).max(1);
+            let height = ((source_height as f32 * scale).round() as u32).max(1);
+            (width, height, scale, scale)
+        }
+    };
+    let mut pixmap = tiny_skia::Pixmap::new(width, height)
+        .ok_or_else(|| ConvertError::message("SVG 尺寸过大，无法渲染"))?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale_x, scale_y),
+        &mut pixmap.as_mut(),
+    );
+    check_cancel(cancel)?;
+    let pixels = pixmap.take_demultiplied();
+    let image = image::RgbaImage::from_raw(width, height, pixels)
+        .ok_or_else(|| ConvertError::message("SVG 渲染结果无效"))?;
+    Ok(DynamicImage::ImageRgba8(image))
+}
+
+/// 把一张图片解码并写成 JPG。
+///
+/// `output` 应当是调用方准备好的临时文件路径；成功返回后由调用方负责改名落盘。
+/// 透明像素会先与白色背景合成，因为 JPEG 不支持透明通道。
+pub fn encode_jpeg(
+    input: &Path,
+    output: &Path,
+    options: &JpegOptions,
+    cancel: &AtomicBool,
+) -> Result<JpegInfo, ConvertError> {
+    check_cancel(cancel)?;
+
+    let vector = is_svg(input);
+    let decode_options = DecodeOptions {
+        svg_size: vector.then_some(options.vector_size),
+    };
+    let image = decode_image(input, &decode_options, cancel)?;
 
     let rgb = flatten_to_rgb(&image, options.background, cancel)?;
-    let rgb = resize_long_edge(rgb, options.max_long_edge, cancel)?;
+    let rgb = if vector {
+        rgb
+    } else {
+        match options.raster_size {
+            Some(size) => resize_to_spec(rgb, size, cancel)?,
+            None => rgb,
+        }
+    };
     check_cancel(cancel)?;
 
     let quality = options.quality.clamp(1, 100);
@@ -125,22 +251,7 @@ pub fn encode_jpeg(
 /// 没有 alpha 通道、所有像素都不透明、格式不支持或解码失败时返回 `false`。
 /// 这个判断只用于界面决定是否显示背景色设置，不会影响实际转换。
 pub fn has_transparency(path: &Path) -> bool {
-    let Ok(reader) = ImageReader::open(path) else {
-        return false;
-    };
-    let Ok(reader) = reader.with_guessed_format() else {
-        return false;
-    };
-    let Some(format) = reader.format() else {
-        return false;
-    };
-    if !matches!(
-        format,
-        ImageFormat::Png | ImageFormat::WebP | ImageFormat::Bmp | ImageFormat::Tiff | ImageFormat::Gif
-    ) {
-        return false;
-    }
-    let Ok(image) = reader.decode() else {
+    let Ok(image) = decode_image(path, &DecodeOptions::default(), &AtomicBool::new(false)) else {
         return false;
     };
     if !image.color().has_alpha() {
@@ -184,27 +295,27 @@ fn flatten_to_rgb(
     Ok(out)
 }
 
-/// 仅当最长边超过上限时等比缩小，不放大原本较小的图片。
-fn resize_long_edge(
-    rgb: RgbImage,
-    max_long_edge: Option<u32>,
-    cancel: &AtomicBool,
-) -> Result<RgbImage, ConvertError> {
-    let Some(limit) = max_long_edge else {
-        return Ok(rgb);
-    };
-    let limit = limit.clamp(MIN_LONG_EDGE, MAX_LONG_EDGE);
+/// 按宽×高自定义尺寸缩放普通位图；保持比例时把宽×高作为边界。
+fn resize_to_spec(rgb: RgbImage, size: SizeSpec, cancel: &AtomicBool) -> Result<RgbImage, ConvertError> {
     let (width, height) = rgb.dimensions();
-    let longest = width.max(height);
-    if longest <= limit {
+    let (target_width, target_height) = if size.keep_aspect {
+        let scale = (size.width.clamp(1, MAX_IMAGE_LONG_EDGE) as f64 / width as f64)
+            .min(size.height.clamp(1, MAX_IMAGE_LONG_EDGE) as f64 / height as f64);
+        (
+            ((width as f64 * scale).round() as u32).max(1),
+            ((height as f64 * scale).round() as u32).max(1),
+        )
+    } else {
+        (
+            size.width.clamp(1, MAX_IMAGE_LONG_EDGE),
+            size.height.clamp(1, MAX_IMAGE_LONG_EDGE),
+        )
+    };
+    if (target_width, target_height) == (width, height) {
         return Ok(rgb);
     }
     check_cancel(cancel)?;
-
-    let scale = limit as f64 / longest as f64;
-    let new_width = ((width as f64 * scale).round() as u32).max(1);
-    let new_height = ((height as f64 * scale).round() as u32).max(1);
-    let resized = image::imageops::resize(&rgb, new_width, new_height, FilterType::Lanczos3);
+    let resized = image::imageops::resize(&rgb, target_width, target_height, FilterType::Lanczos3);
     check_cancel(cancel)?;
     Ok(resized)
 }
@@ -268,7 +379,6 @@ mod tests {
             &output,
             &JpegOptions {
                 quality: 95,
-                max_long_edge: None,
                 ..Default::default()
             },
             &not_cancelled(),
@@ -297,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    fn resizes_longest_edge_without_changing_aspect_ratio() {
+    fn custom_size_fits_inside_width_and_height_when_aspect_is_locked() {
         let dir = TempDir::new();
         let input = dir.join("wide.png");
         let output = dir.join("wide.jpg");
@@ -310,7 +420,11 @@ mod tests {
             &output,
             &JpegOptions {
                 quality: 82,
-                max_long_edge: Some(20),
+                raster_size: Some(SizeSpec {
+                    width: 20,
+                    height: 100,
+                    keep_aspect: true,
+                }),
                 ..Default::default()
             },
             &not_cancelled(),
@@ -322,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn small_images_are_not_upscaled() {
+    fn custom_size_can_upscale_small_images() {
         let dir = TempDir::new();
         let input = dir.join("small.png");
         let output = dir.join("small.jpg");
@@ -335,13 +449,42 @@ mod tests {
             &output,
             &JpegOptions {
                 quality: 80,
-                max_long_edge: Some(1000),
+                raster_size: Some(SizeSpec {
+                    width: 20,
+                    height: 20,
+                    keep_aspect: true,
+                }),
                 ..Default::default()
             },
             &not_cancelled(),
         )
         .unwrap();
-        assert_eq!((info.width, info.height), (10, 5));
+        assert_eq!((info.width, info.height), (20, 10));
+    }
+
+    #[test]
+    fn custom_size_without_aspect_lock_outputs_exact_dimensions() {
+        let dir = TempDir::new();
+        let input = dir.join("wide.png");
+        let output = dir.join("wide.jpg");
+        RgbImage::from_pixel(40, 20, Rgb([20, 120, 220]))
+            .save(&input)
+            .unwrap();
+        let info = encode_jpeg(
+            &input,
+            &output,
+            &JpegOptions {
+                raster_size: Some(SizeSpec {
+                    width: 30,
+                    height: 30,
+                    keep_aspect: false,
+                }),
+                ..Default::default()
+            },
+            &not_cancelled(),
+        )
+        .unwrap();
+        assert_eq!((info.width, info.height), (30, 30));
     }
 
     #[test]
@@ -388,8 +531,8 @@ mod tests {
             &output,
             &JpegOptions {
                 quality: 95,
-                max_long_edge: None,
                 background: [20, 60, 200],
+                ..Default::default()
             },
             &not_cancelled(),
         )
@@ -417,8 +560,8 @@ mod tests {
             &output,
             &JpegOptions {
                 quality: 95,
-                max_long_edge: None,
                 background: [255, 0, 0],
+                ..Default::default()
             },
             &not_cancelled(),
         )
@@ -454,6 +597,160 @@ mod tests {
         let broken = dir.join("broken.png");
         fs::write(&broken, b"not an image").unwrap();
         assert!(!has_transparency(&broken));
+    }
+
+    #[test]
+    fn decodes_svg_to_rgba_and_can_render_a_requested_size() {
+        let dir = TempDir::new();
+        let input = dir.join("shape.svg");
+        fs::write(
+            &input,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12" viewBox="0 0 24 12"><rect x="4" y="2" width="8" height="8" fill="#e02d2d"/></svg>"##,
+        )
+        .unwrap();
+
+        let image = decode_image(&input, &DecodeOptions::default(), &not_cancelled()).unwrap();
+        assert_eq!((image.width(), image.height()), (24, 12));
+        let rgba = image.to_rgba8();
+        assert_eq!(rgba.get_pixel(0, 0)[3], 0);
+        let solid = rgba.get_pixel(8, 6);
+        assert!(solid[0] > 200 && solid[1] < 80 && solid[2] < 80 && solid[3] == 255);
+        assert!(has_transparency(&input));
+
+        let scaled = decode_image(
+            &input,
+            &DecodeOptions {
+                svg_size: Some(SizeSpec {
+                    width: 64,
+                    height: 64,
+                    keep_aspect: true,
+                }),
+            },
+            &not_cancelled(),
+        )
+        .unwrap();
+        assert_eq!((scaled.width(), scaled.height()), (64, 32));
+    }
+
+    #[test]
+    fn svg_text_renders_with_system_fonts() {
+        let dir = TempDir::new();
+        let input = dir.join("text.svg");
+        fs::write(
+            &input,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><text x="2" y="24" font-family="Arial" font-size="24" fill="#000000">A</text></svg>"##,
+        )
+        .unwrap();
+        let image = decode_image(&input, &DecodeOptions::default(), &not_cancelled()).unwrap();
+        let rgba = image.to_rgba8();
+        let visible = rgba.pixels().filter(|pixel| pixel[3] > 0).count();
+        assert!(visible > 10, "SVG 文本未渲染");
+    }
+
+    #[test]
+    fn svg_is_supported_by_the_jpeg_encoder() {
+        let dir = TempDir::new();
+        let input = dir.join("shape.svg");
+        let output = dir.join("shape.jpg");
+        fs::write(
+            &input,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><rect x="4" y="2" width="8" height="8" fill="#e02d2d"/></svg>"##,
+        )
+        .unwrap();
+
+        let info = encode_jpeg(
+            &input,
+            &output,
+            &JpegOptions {
+                quality: 95,
+                vector_size: SizeSpec {
+                    width: 16,
+                    height: 16,
+                    keep_aspect: true,
+                },
+                background: [20, 60, 200],
+                ..Default::default()
+            },
+            &not_cancelled(),
+        )
+        .unwrap();
+        assert_eq!((info.width, info.height), (16, 8));
+        let decoded = image::open(&output).unwrap().to_rgb8();
+        let corner = decoded.get_pixel(0, 0);
+        assert!(corner[2] > 150 && corner[0] < 80, "{corner:?}");
+        let center = decoded.get_pixel(5, 4);
+        assert!(center[0] > 180 && center[2] < 110, "{center:?}");
+    }
+
+    #[test]
+    fn svg_size_is_ignored_for_rasters() {
+        let dir = TempDir::new();
+        let input = dir.join("wide.png");
+        let output = dir.join("wide.jpg");
+        RgbImage::from_pixel(40, 20, Rgb([20, 120, 220]))
+            .save(&input)
+            .unwrap();
+        let info = encode_jpeg(
+            &input,
+            &output,
+            &JpegOptions {
+                vector_size: SizeSpec {
+                    width: 16,
+                    height: 16,
+                    keep_aspect: true,
+                },
+                ..Default::default()
+            },
+            &not_cancelled(),
+        )
+        .unwrap();
+        assert_eq!((info.width, info.height), (40, 20));
+    }
+
+    #[test]
+    fn vector_size_takes_precedence_over_raster_size_for_svg() {
+        let dir = TempDir::new();
+        let input = dir.join("shape.svg");
+        let output = dir.join("shape.jpg");
+        fs::write(
+            &input,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><rect x="4" y="2" width="8" height="8" fill="#e02d2d"/></svg>"##,
+        )
+        .unwrap();
+        let info = encode_jpeg(
+            &input,
+            &output,
+            &JpegOptions {
+                raster_size: Some(SizeSpec {
+                    width: 16,
+                    height: 16,
+                    keep_aspect: true,
+                }),
+                vector_size: SizeSpec {
+                    width: 32,
+                    height: 32,
+                    keep_aspect: true,
+                },
+                ..Default::default()
+            },
+            &not_cancelled(),
+        )
+        .unwrap();
+        assert_eq!((info.width, info.height), (32, 16));
+    }
+
+    #[test]
+    fn malformed_svg_returns_a_readable_error() {
+        let dir = TempDir::new();
+        let input = dir.join("broken.svg");
+        let output = dir.join("broken.jpg");
+        fs::write(&input, b"<svg").unwrap();
+        let error = encode_jpeg(&input, &output, &JpegOptions::default(), &not_cancelled()).unwrap_err();
+        match error {
+            ConvertError::Message(message) => assert!(message.contains("SVG 解析失败"), "{message}"),
+            ConvertError::Cancelled => panic!("不应该返回取消"),
+        }
+        assert!(!output.exists());
     }
 
     #[test]

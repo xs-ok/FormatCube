@@ -101,7 +101,7 @@ pub static TARGETS: &[TargetEntry] = &[
         label: "转为 JPG",
         output: "JPG",
         summary: "适合照片和追求小体积的场景；透明区域会填充背景色。",
-        accepts: &["PNG", "WebP", "BMP", "TIFF", "GIF"],
+        accepts: &["PNG", "WebP", "BMP", "TIFF", "GIF", "SVG"],
         stage: Stage::Ready,
     },
     TargetEntry {
@@ -110,7 +110,7 @@ pub static TARGETS: &[TargetEntry] = &[
         label: "转为 PNG",
         output: "PNG",
         summary: "无损压缩并保留透明通道，适合截图与需要反复编辑的图片。",
-        accepts: &["JPG", "WebP", "BMP", "TIFF", "GIF"],
+        accepts: &["JPG", "WebP", "BMP", "TIFF", "GIF", "SVG"],
         stage: Stage::Planned,
     },
     TargetEntry {
