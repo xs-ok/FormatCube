@@ -100,7 +100,7 @@ $hashLines = foreach ($file in @($setupFile, $portableZip)) {
     "$hash  $(Split-Path -Leaf $file)"
 }
 $checksumFile = Join-Path $dist 'SHA256SUMS.txt'
-Set-Content -LiteralPath $checksumFile -Value $hashLines -Encoding ASCII
+[System.IO.File]::WriteAllText($checksumFile, (($hashLines -join "`n") + "`n"), [System.Text.Encoding]::ASCII)
 
 Remove-Item -LiteralPath $stage -Recurse -Force
 

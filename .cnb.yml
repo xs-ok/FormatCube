@@ -26,6 +26,9 @@ $:
             for name in "FormatCube-${VERSION}-setup.exe" "FormatCube-${VERSION}-portable.zip" "SHA256SUMS.txt"; do
               curl -fsSL --retry 12 --retry-delay 10 --connect-timeout 20 -o "dist/${name}" "${BASE}/${name}"
             done
+            # 兼容旧版本在 Windows 上生成的 CRLF 校验文件。
+            tr -d '\r' < dist/SHA256SUMS.txt > dist/SHA256SUMS.txt.tmp
+            mv dist/SHA256SUMS.txt.tmp dist/SHA256SUMS.txt
             (cd dist && sha256sum -c SHA256SUMS.txt)
         - name: create-release
           type: git:release

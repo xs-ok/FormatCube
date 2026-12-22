@@ -77,7 +77,7 @@ Function WelcomePageCreate
     Abort
   ${EndIf}
 
-  ${NSD_CreateLabel} 0 0 100% 46u "即将安装 ${APP_NAME} ${APP_VER}。$\r$\n$\r$\n安装范围：当前用户，无需管理员权限。$\r$\n如果之前安装过，会自动定位原安装位置并覆盖更新；手动指定的程序路径会保留。"
+  ${NSD_CreateLabel} 0 0 100% 46u "即将安装 ${APP_NAME} ${APP_VER}。$\r$\n$\r$\n安装范围：当前用户，无需管理员权限。"
   Pop $1
 
   ${NSD_CreateCheckbox} 0 58u 100% 12u "创建桌面快捷方式"
@@ -100,7 +100,7 @@ Function .onInit
 
   ${IfNot} ${Silent}
     ${If} $PREV_VER != ""
-      MessageBox MB_OK|MB_ICONINFORMATION "检测到已安装版本 $PREV_VER。$\r$\n将更新到 ${APP_VER}，并安装到原目录。$\r$\n手动指定的程序路径会保留。"
+      MessageBox MB_OK|MB_ICONINFORMATION "检测到已安装版本 $PREV_VER。$\r$\n将更新到 ${APP_VER}，并安装到原目录。"
     ${EndIf}
   ${EndIf}
 
