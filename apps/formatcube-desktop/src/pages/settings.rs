@@ -342,7 +342,8 @@ fn tool_card(
                                 .font(theme::regular(12.5))
                                 .color(theme::TEXT_SECONDARY),
                         )
-                        .truncate(),
+                        .truncate()
+                        .show_tooltip_when_elided(false),
                     )
                     .on_hover_text(text);
                 });

@@ -34,13 +34,18 @@ pub fn centered<R>(ui: &mut Ui, max_width: f32, add: impl FnOnce(&mut Ui) -> R) 
 
 /// 圆角胶囊标签，用于标题旁的阶段徽标。
 pub fn badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
-    Frame::new()
-        .fill(bg)
-        .corner_radius(CornerRadius::same(20))
-        .inner_margin(Margin::symmetric(9, 4))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).font(theme::regular(11.5)).color(fg));
-        });
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), theme::regular(11.5), fg);
+    let size = Vec2::new(galley.size().x + 14.0, galley.size().y + 2.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(20), bg);
+    painter.galley(
+        Pos2::new(rect.left() + 7.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        fg,
+    );
 }
 
 /// 一个可点击的背景色色块；选中时带墨灰外圈。
@@ -244,7 +249,7 @@ pub enum BannerKind {
 
 pub fn notice_banner(ui: &mut Ui, text: &str, kind: BannerKind) {
     let (bg, border, fg) = match kind {
-        BannerKind::Info => (theme::NOTICE_BG, theme::NOTICE_BORDER, theme::NOTICE_TEXT),
+        BannerKind::Info => (theme::NOTICE_BG, theme::NOTICE_BORDER, theme::DANGER),
         BannerKind::Warning => (theme::DANGER_SOFT, theme::DANGER_BORDER, theme::DANGER),
     };
     let width = ui.available_width();

@@ -50,7 +50,6 @@ pub const DANGER_BORDER: Color32 = Color32::from_rgb(0xEF, 0xCF, 0xC9);
 // ── 中性提示条 ────────────────────────────────────────────────────────────
 pub const NOTICE_BG: Color32 = Color32::from_rgb(0xF0, 0xF2, 0xF5);
 pub const NOTICE_BORDER: Color32 = Color32::from_rgb(0xDD, 0xE2, 0xE8);
-pub const NOTICE_TEXT: Color32 = Color32::from_rgb(0x44, 0x4F, 0x5D);
 
 /// 常规字重。
 pub fn regular(size: f32) -> FontId {
