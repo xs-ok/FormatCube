@@ -20,6 +20,7 @@ use crate::icons::{self, Glyph};
 use crate::mp3::{Mp3Entry, Mp3Event, Mp3Job, Mp3Outcome, Mp3Status, spawn_mp3_batch};
 use crate::mp4::{Mp4Entry, Mp4Event, Mp4Job, Mp4Outcome, Mp4Status, spawn_mp4_batch};
 use crate::theme;
+use crate::tool_settings::ToolOverrides;
 use crate::widgets;
 
 /// 侧边栏总宽度（含左右内边距）。
@@ -204,10 +205,24 @@ pub struct ToolState {
 }
 
 impl ToolState {
-    pub fn detect() -> Self {
+    pub(crate) fn detect_with(overrides: &ToolOverrides) -> Self {
         Self {
-            ffmpeg: probe_ffmpeg(),
-            soffice: probe_soffice(),
+            ffmpeg: overrides
+                .ffmpeg
+                .as_ref()
+                .filter(|path| path.is_file())
+                .map(|path| ToolProbe {
+                    found: Some(path.clone()),
+                })
+                .unwrap_or_else(probe_ffmpeg),
+            soffice: overrides
+                .soffice
+                .as_ref()
+                .filter(|path| path.is_file())
+                .map(|path| ToolProbe {
+                    found: Some(path.clone()),
+                })
+                .unwrap_or_else(probe_soffice),
         }
     }
 }
@@ -240,6 +255,11 @@ pub struct FormatCubeApp {
     pub(crate) mp3_cancel: Option<Arc<AtomicBool>>,
     pub(crate) logo_texture: Option<egui::TextureHandle>,
     pub(crate) hw_logos: Option<HardwareLogos>,
+    pub(crate) cnb_logo: Option<egui::TextureHandle>,
+    pub(crate) github_logo: Option<egui::TextureHandle>,
+    pub(crate) tool_overrides: ToolOverrides,
+    pub(crate) settings_notice: Option<String>,
+    pub(crate) settings_notice_warning: bool,
     pub(crate) tools: ToolState,
 }
 
@@ -248,11 +268,23 @@ impl FormatCubeApp {
         theme::install(&cc.egui_ctx);
         let logo_texture = load_logo_texture(&cc.egui_ctx);
         let hw_logos = load_hardware_logos(&cc.egui_ctx);
+        let cnb_logo = load_png_texture(
+            &cc.egui_ctx,
+            "repo-cnb",
+            include_bytes!("../../../assets/cnb.png"),
+        );
+        let github_logo = load_png_texture(
+            &cc.egui_ctx,
+            "repo-github",
+            include_bytes!("../../../assets/github.png"),
+        );
         // 启用 screenshot 特性时会在下方修改初始页面，其余构建不需要 mut。
         #[allow(unused_mut)]
         let mut app = Self::default_state();
         app.logo_texture = logo_texture;
         app.hw_logos = hw_logos;
+        app.cnb_logo = cnb_logo;
+        app.github_logo = github_logo;
 
         // 仅用于开发时渲染不同页面的截图；正常构建不会包含这段逻辑。
         #[cfg(feature = "screenshot")]
@@ -366,6 +398,8 @@ impl FormatCubeApp {
     }
 
     fn default_state() -> Self {
+        let tool_overrides = ToolOverrides::load();
+        let tools = ToolState::detect_with(&tool_overrides);
         Self {
             page: Page::Workbench,
             collapsed: [true; 3],
@@ -393,7 +427,12 @@ impl FormatCubeApp {
             mp3_cancel: None,
             logo_texture: None,
             hw_logos: None,
-            tools: ToolState::detect(),
+            cnb_logo: None,
+            github_logo: None,
+            tool_overrides,
+            settings_notice: None,
+            settings_notice_warning: false,
+            tools,
         }
     }
 

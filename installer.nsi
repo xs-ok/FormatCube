@@ -55,6 +55,8 @@ Var PREV_DIR
 Var PREV_VER
 Var DesktopShortcut
 Var DesktopChk
+Var UnKeepConfig
+Var UnKeepConfigChk
 
 Page custom WelcomePageCreate WelcomePageLeave
 !insertmacro MUI_PAGE_DIRECTORY
@@ -62,6 +64,7 @@ Page custom WelcomePageCreate WelcomePageLeave
 !insertmacro MUI_PAGE_FINISH
 
 !insertmacro MUI_UNPAGE_CONFIRM
+UninstPage custom un.ConfigPageCreate un.ConfigPageLeave
 !insertmacro MUI_UNPAGE_INSTFILES
 
 !insertmacro MUI_LANGUAGE "SimpChinese"
@@ -74,7 +77,7 @@ Function WelcomePageCreate
     Abort
   ${EndIf}
 
-  ${NSD_CreateLabel} 0 0 100% 46u "即将安装 ${APP_NAME} ${APP_VER}。$\r$\n$\r$\n安装范围：当前用户，无需管理员权限。$\r$\n如果之前安装过，会自动定位原安装位置并覆盖更新。"
+  ${NSD_CreateLabel} 0 0 100% 46u "即将安装 ${APP_NAME} ${APP_VER}。$\r$\n$\r$\n安装范围：当前用户，无需管理员权限。$\r$\n如果之前安装过，会自动定位原安装位置并覆盖更新；手动指定的程序路径会保留。"
   Pop $1
 
   ${NSD_CreateCheckbox} 0 58u 100% 12u "创建桌面快捷方式"
@@ -97,7 +100,7 @@ Function .onInit
 
   ${IfNot} ${Silent}
     ${If} $PREV_VER != ""
-      MessageBox MB_OK|MB_ICONINFORMATION "检测到已安装版本 $PREV_VER。$\r$\n将更新到 ${APP_VER}，并安装到原目录。"
+      MessageBox MB_OK|MB_ICONINFORMATION "检测到已安装版本 $PREV_VER。$\r$\n将更新到 ${APP_VER}，并安装到原目录。$\r$\n手动指定的程序路径会保留。"
     ${EndIf}
   ${EndIf}
 
@@ -125,7 +128,8 @@ FunctionEnd
 Section "主程序（必需）" SEC_MAIN
   SectionIn RO
 
-  ; 更新到原安装目录时先清掉旧版本文件，避免残留。
+  ; 用户手动指定的程序路径在 %APPDATA%\FormatCube\tools.ini，不在安装目录内；
+  ; 更新到原安装目录时只清理旧版本文件，不会影响这些设置。
   StrCmp $INSTDIR $PREV_DIR 0 no_cleanup
   StrCmp $PREV_DIR "" no_cleanup
     RMDir /r "$INSTDIR"
@@ -159,6 +163,7 @@ Section "主程序（必需）" SEC_MAIN
 SectionEnd
 
 Function un.onInit
+  StrCpy $UnKeepConfig ${BST_CHECKED}
   nsExec::ExecToStack 'tasklist /FI "IMAGENAME eq ${APP_EXE}" /NH'
   Pop $2
   Pop $3
@@ -179,6 +184,29 @@ Function un.onInit
   ${EndIf}
 FunctionEnd
 
+Function un.ConfigPageCreate
+  !insertmacro MUI_HEADER_TEXT "卸载 ${APP_NAME}" "请选择是否保留手动指定的外部程序路径。"
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+
+  ${NSD_CreateLabel} 0 0 100% 28u "卸载会移除程序、快捷方式和卸载信息。"
+  Pop $1
+  ${NSD_CreateCheckbox} 0 34u 100% 14u "保留配置文件（手动指定的程序路径，推荐）"
+  Pop $UnKeepConfigChk
+  ${If} $UnKeepConfig == ${BST_CHECKED}
+    ${NSD_Check} $UnKeepConfigChk
+  ${EndIf}
+
+  nsDialogs::Show
+FunctionEnd
+
+Function un.ConfigPageLeave
+  ${NSD_GetState} $UnKeepConfigChk $UnKeepConfig
+FunctionEnd
+
 Section "Uninstall"
   Delete "$DESKTOP\${APP_NAME}.lnk"
   RMDir /r "$SMPROGRAMS\${APP_NAME}"
@@ -188,6 +216,12 @@ Section "Uninstall"
   ${AndIf} $INSTDIR != "C:\"
   ${AndIf} $INSTDIR != "C:\Windows"
     RMDir /r "$INSTDIR"
+  ${EndIf}
+
+  ; 默认保留 %APPDATA%\FormatCube\tools.ini；只有用户取消勾选时才移除。
+  ${If} $UnKeepConfig != ${BST_CHECKED}
+    Delete "$APPDATA\FormatCube\tools.ini"
+    RMDir "$APPDATA\FormatCube"
   ${EndIf}
 
   DeleteRegKey HKCU "${UNINST_KEY}"

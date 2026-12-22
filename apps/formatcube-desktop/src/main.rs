@@ -8,6 +8,7 @@ mod mp3;
 mod mp4;
 mod pages;
 mod theme;
+mod tool_settings;
 mod widgets;
 
 use std::sync::Arc;
