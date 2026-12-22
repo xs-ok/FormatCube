@@ -39,4 +39,6 @@ $:
           image: cnbcool/attachments:latest
           settings:
             attachments:
-              - ./dist/*
+              - ./dist/*-setup.exe
+              - ./dist/*-portable.zip
+              - ./dist/SHA256SUMS.txt
