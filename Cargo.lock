@@ -1330,11 +1330,11 @@ dependencies = [
 
 [[package]]
 name = "formatcube-core"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "formatcube-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "eframe",
  "formatcube-core",
@@ -1346,7 +1346,7 @@ dependencies = [
 
 [[package]]
 name = "formatcube-image"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "formatcube-core",
  "image",
@@ -1354,7 +1354,7 @@ dependencies = [
 
 [[package]]
 name = "formatcube-media"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
 ]
