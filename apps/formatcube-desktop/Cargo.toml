@@ -15,6 +15,9 @@ path = "src/main.rs"
 # 用法：设置 EFRAME_SCREENSHOT_TO=路径.png 后运行带该特性的构建。
 screenshot = ["eframe/__screenshot", "eframe/glow"]
 
+[build-dependencies]
+winresource = "0.1.34"
+
 [dependencies]
 eframe.workspace = true
 formatcube-core.workspace = true

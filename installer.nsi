@@ -128,24 +128,19 @@ FunctionEnd
 Section "主程序（必需）" SEC_MAIN
   SectionIn RO
 
-  ; 用户手动指定的程序路径在 %APPDATA%\FormatCube\tools.ini，不在安装目录内；
-  ; 更新到原安装目录时只清理旧版本文件，不会影响这些设置。
-  StrCmp $INSTDIR $PREV_DIR 0 no_cleanup
-  StrCmp $PREV_DIR "" no_cleanup
-    RMDir /r "$INSTDIR"
-  no_cleanup:
-
+  ; 只覆盖程序自身文件，不递归删除整个安装目录，避免误删用户目录里的其他文件。
+  ; 用户手动指定的程序路径在 %APPDATA%\FormatCube\tools.ini，不在安装目录内。
   SetOutPath "$INSTDIR"
   File "${APP_DIR}\${APP_EXE}"
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
-  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
+  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\卸载 ${APP_NAME}.lnk" "$INSTDIR\uninstall.exe"
 
   ${If} $DesktopShortcut == ${BST_CHECKED}
-    CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
+    CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
   ${Else}
     Delete "$DESKTOP\${APP_NAME}.lnk"
   ${EndIf}
@@ -211,11 +206,12 @@ Section "Uninstall"
   Delete "$DESKTOP\${APP_NAME}.lnk"
   RMDir /r "$SMPROGRAMS\${APP_NAME}"
 
-  ; 安全校验：拒绝删除盘符根目录或系统目录，其余整目录删除。
+  ; 只删除程序自身文件和空目录，避免误删安装目录里的其他用户文件。
+  ; 不再递归删除整个 $INSTDIR。
   ${If} $INSTDIR != ""
-  ${AndIf} $INSTDIR != "C:\"
-  ${AndIf} $INSTDIR != "C:\Windows"
-    RMDir /r "$INSTDIR"
+    Delete "$INSTDIR\${APP_EXE}"
+    Delete "$INSTDIR\uninstall.exe"
+    RMDir "$INSTDIR"
   ${EndIf}
 
   ; 默认保留 %APPDATA%\FormatCube\tools.ini；只有用户取消勾选时才移除。
