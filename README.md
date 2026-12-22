@@ -29,6 +29,11 @@
 - [GitHub Releases](https://github.com/xs-ok/FormatCube/releases)
 - [CNB 镜像发布页](https://cnb.cool/xsok/FormatCube/-/releases)
 
+| 用途               | 地址                                           | 说明                                                 |
+| ------------------ | ---------------------------------------------- | ---------------------------------------------------- |
+| 主要分发（GitHub） | <https://github.com/xs-ok/FormatCube/releases> | 保留历史版本                                         |
+| 国内加速（CNB）    | <https://cnb.cool/xsok/FormatCube/-/releases>  | 仅保留最新版本，若需下载历史版本，请到GitHub仓库下载 |
+
 每个正式版提供两个文件：
 
 - `FormatCube-vX.Y.Z-setup.exe`：安装版。按当前用户安装，无需管理员权限；会自动检测之前安装的位置并覆盖更新，程序正在运行时会询问是否关闭后继续。
