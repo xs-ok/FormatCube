@@ -1,15 +1,18 @@
 //! 后台批量转换的编排：输出路径规划、临时文件、落盘改名与事件通知。
 
+use std::collections::HashSet;
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 use eframe::egui;
 use formatcube_image::{ConvertError, JpegOptions, encode_jpeg};
+
+use crate::batch::{WorkloadKind, recommended_workers};
 
 /// 输出文件已存在时的处理方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,9 +64,9 @@ pub enum ConvertEvent {
     AllDone,
 }
 
-/// 在后台线程里依次处理一批 JPG 任务。
+/// 在后台线程里并发处理一批 JPG 任务。
 ///
-/// 返回事件接收端与取消令牌。每发出一个事件都会请求 egui 重绘。
+/// 并发数量根据 CPU 核心数和可用内存自动决定；事件接收端与取消令牌的用法保持不变。
 pub fn spawn_jpeg_batch(
     ctx: egui::Context,
     jobs: Vec<JpegJob>,
@@ -76,15 +79,96 @@ pub fn spawn_jpeg_batch(
     let worker_cancel = Arc::clone(&cancel);
 
     thread::spawn(move || {
-        for job in jobs {
-            let _ = sender.send(ConvertEvent::Started { index: job.index });
-            ctx.request_repaint();
-            let outcome = convert_one(&job, &options, conflict, output_dir.as_deref(), &worker_cancel);
-            let _ = sender.send(ConvertEvent::Finished {
-                index: job.index,
-                outcome,
+        // 先统一规划输出路径，避免多个 worker 同时抢同一个文件名。
+        let mut reserved = HashSet::new();
+        let mut ready = Vec::new();
+        for job in &jobs {
+            if worker_cancel.load(Ordering::Relaxed) {
+                let _ = sender.send(ConvertEvent::Finished {
+                    index: job.index,
+                    outcome: ConvertOutcome::Cancelled,
+                });
+                continue;
+            }
+            match plan_output(
+                &job.input,
+                conflict,
+                job.index,
+                output_dir.as_deref(),
+                &mut reserved,
+            ) {
+                Ok(PlannedOutput::Convert {
+                    final_path,
+                    temp_path,
+                }) => ready.push((job.index, job.input.clone(), final_path, temp_path)),
+                Ok(PlannedOutput::Skip { existing }) => {
+                    let _ = sender.send(ConvertEvent::Started { index: job.index });
+                    let _ = sender.send(ConvertEvent::Finished {
+                        index: job.index,
+                        outcome: ConvertOutcome::Skipped { output: existing },
+                    });
+                    ctx.request_repaint();
+                }
+                Err(message) => {
+                    let _ = sender.send(ConvertEvent::Started { index: job.index });
+                    let _ = sender.send(ConvertEvent::Finished {
+                        index: job.index,
+                        outcome: ConvertOutcome::Failed { message },
+                    });
+                    ctx.request_repaint();
+                }
+            }
+        }
+
+        let workers = recommended_workers(WorkloadKind::Image, ready.len());
+        if workers > 0 {
+            let next = AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    let next = &next;
+                    let ready = &ready;
+                    let sender = &sender;
+                    let ctx = &ctx;
+                    let worker_cancel = &worker_cancel;
+                    let options = &options;
+                    scope.spawn(move || {
+                        loop {
+                            let next_index = next.fetch_add(1, Ordering::Relaxed);
+                            if next_index >= ready.len() {
+                                break;
+                            }
+                            let (index, input, final_path, temp_path) = &ready[next_index];
+                            if worker_cancel.load(Ordering::Relaxed) {
+                                let _ = sender.send(ConvertEvent::Finished {
+                                    index: *index,
+                                    outcome: ConvertOutcome::Cancelled,
+                                });
+                                ctx.request_repaint();
+                                continue;
+                            }
+                            let _ = sender.send(ConvertEvent::Started { index: *index });
+                            ctx.request_repaint();
+                            let job = JpegJob {
+                                index: *index,
+                                input: input.clone(),
+                            };
+                            let outcome = convert_prepared(
+                                &job,
+                                final_path,
+                                temp_path,
+                                options,
+                                conflict,
+                                worker_cancel,
+                            );
+                            let _ = sender.send(ConvertEvent::Finished {
+                                index: *index,
+                                outcome,
+                            });
+                            ctx.request_repaint();
+                        }
+                    });
+                }
             });
-            ctx.request_repaint();
         }
         let _ = sender.send(ConvertEvent::AllDone);
         ctx.request_repaint();
@@ -103,6 +187,7 @@ fn plan_output(
     conflict: ConflictPolicy,
     job_index: usize,
     output_dir: Option<&Path>,
+    reserved: &mut HashSet<String>,
 ) -> Result<PlannedOutput, String> {
     let directory = match output_dir {
         Some(dir) => {
@@ -124,36 +209,47 @@ fn plan_output(
         .ok_or_else(|| "无法从文件名推导输出文件名".to_owned())?;
 
     let base = directory.join(format!("{stem}.jpg"));
+    let unavailable = |path: &Path| path.exists() || reserved.contains(&reservation_key(path));
+    let next_available = || -> Result<PathBuf, String> {
+        let mut number = 1u32;
+        loop {
+            let candidate = directory.join(format!("{stem}_{number}.jpg"));
+            if !candidate.exists() && !reserved.contains(&reservation_key(&candidate)) {
+                return Ok(candidate);
+            }
+            number += 1;
+            if number > 100_000 {
+                return Err("同名文件过多，无法生成新的输出文件名".to_owned());
+            }
+        }
+    };
     let final_path = match conflict {
         ConflictPolicy::AutoRename => {
-            if !base.exists() {
-                base
+            if unavailable(&base) {
+                next_available()?
             } else {
-                let mut number = 1u32;
-                loop {
-                    let candidate = directory.join(format!("{stem}_{number}.jpg"));
-                    if !candidate.exists() {
-                        break candidate;
-                    }
-                    number += 1;
-                    if number > 100_000 {
-                        return Err("同名文件过多，无法生成新的输出文件名".to_owned());
-                    }
-                }
+                base
             }
         }
         ConflictPolicy::Skip => {
-            if base.exists() {
+            if unavailable(&base) {
                 return Ok(PlannedOutput::Skip { existing: base });
             }
             base
         }
-        ConflictPolicy::Overwrite => base,
+        ConflictPolicy::Overwrite => {
+            if reserved.contains(&reservation_key(&base)) {
+                next_available()?
+            } else {
+                base
+            }
+        }
     };
 
     if final_path == input {
         return Err("输出路径与输入文件相同，已拒绝覆盖".to_owned());
     }
+    reserved.insert(reservation_key(&final_path));
 
     let temp_path = directory.join(format!(".formatcube-{}-{job_index}.tmp", std::process::id()));
     Ok(PlannedOutput::Convert {
@@ -162,30 +258,24 @@ fn plan_output(
     })
 }
 
-fn convert_one(
+fn reservation_key(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+fn convert_prepared(
     job: &JpegJob,
+    final_path: &Path,
+    temp_path: &Path,
     options: &JpegOptions,
     conflict: ConflictPolicy,
-    output_dir: Option<&Path>,
     cancel: &AtomicBool,
 ) -> ConvertOutcome {
     if cancel.load(Ordering::Relaxed) {
         return ConvertOutcome::Cancelled;
     }
 
-    let (final_path, temp_path) = match plan_output(&job.input, conflict, job.index, output_dir) {
-        Ok(PlannedOutput::Convert {
-            final_path,
-            temp_path,
-        }) => (final_path, temp_path),
-        Ok(PlannedOutput::Skip { existing }) => {
-            return ConvertOutcome::Skipped { output: existing };
-        }
-        Err(message) => return ConvertOutcome::Failed { message },
-    };
-
     let result = catch_unwind(AssertUnwindSafe(|| {
-        encode_jpeg(&job.input, &temp_path, options, cancel)
+        encode_jpeg(&job.input, temp_path, options, cancel)
     }));
 
     let outcome = match result {
@@ -193,9 +283,9 @@ fn convert_one(
             if cancel.load(Ordering::Relaxed) {
                 ConvertOutcome::Cancelled
             } else {
-                match commit_output(&temp_path, &final_path, conflict) {
+                match commit_output(temp_path, final_path, conflict) {
                     Ok(()) => ConvertOutcome::Done {
-                        output: final_path,
+                        output: final_path.to_path_buf(),
                         width: info.width,
                         height: info.height,
                         bytes: info.bytes,
@@ -214,7 +304,7 @@ fn convert_one(
     };
 
     if !matches!(outcome, ConvertOutcome::Done { .. }) {
-        let _ = fs::remove_file(&temp_path);
+        let _ = fs::remove_file(temp_path);
     }
     outcome
 }
@@ -312,6 +402,7 @@ mod tests {
                 ConvertEvent::AllDone => break,
             }
         }
+        outcomes.sort_by_key(|(index, _)| *index);
         outcomes
     }
 
@@ -422,12 +513,39 @@ mod tests {
         let input = dir.file("photo.png", b"x");
         dir.file("photo.jpg", b"x");
         dir.file("photo_1.jpg", b"x");
-        match plan_output(&input, ConflictPolicy::AutoRename, 0, None).unwrap() {
+        let mut reserved = HashSet::new();
+        match plan_output(&input, ConflictPolicy::AutoRename, 0, None, &mut reserved).unwrap() {
             PlannedOutput::Convert { final_path, .. } => {
                 assert_eq!(final_path.file_name().unwrap(), "photo_2.jpg");
             }
             PlannedOutput::Skip { .. } => panic!("不应跳过"),
         }
+    }
+
+    #[test]
+    fn planning_reserves_names_for_same_stem_inputs_in_one_batch() {
+        let dir = TempDir::new();
+        let first = dir.file("photo.png", b"x");
+        let second = dir.file("PHOTO.jpeg", b"x");
+        let mut reserved = HashSet::new();
+        let first_plan = plan_output(&first, ConflictPolicy::AutoRename, 0, None, &mut reserved).unwrap();
+        let second_plan = plan_output(&second, ConflictPolicy::AutoRename, 1, None, &mut reserved).unwrap();
+        let PlannedOutput::Convert {
+            final_path: first_path,
+            ..
+        } = first_plan
+        else {
+            panic!("第一张图片不应跳过");
+        };
+        let PlannedOutput::Convert {
+            final_path: second_path,
+            ..
+        } = second_plan
+        else {
+            panic!("第二张图片不应跳过");
+        };
+        assert_eq!(first_path.file_name().unwrap(), "photo.jpg");
+        assert_eq!(second_path.file_name().unwrap(), "PHOTO_1.jpg");
     }
 
     #[test]

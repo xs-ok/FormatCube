@@ -15,6 +15,8 @@ pub enum Glyph {
     Upload,
     Clock,
     Info,
+    Lock,
+    LockOpen,
     ChevronDown,
     ChevronRight,
 }
@@ -119,6 +121,29 @@ pub fn paint(painter: &Painter, center: Pos2, size: f32, glyph: Glyph, color: Co
             painter.circle_stroke(center, s * 0.42, stroke);
             painter.circle_filled(p(0.0, -0.2), s * 0.06, color);
             painter.line_segment([p(0.0, -0.02), p(0.0, 0.24)], stroke);
+        }
+        // 锁与解锁图标参考 Tabler Icons（MIT）。
+        Glyph::Lock | Glyph::LockOpen => {
+            let body = Rect::from_min_max(p(-7.0 / 24.0, -1.0 / 24.0), p(7.0 / 24.0, 9.0 / 24.0));
+            painter.rect_stroke(
+                body,
+                CornerRadius::same((s * 0.085).round() as u8),
+                stroke,
+                eframe::egui::StrokeKind::Inside,
+            );
+            let locked = matches!(glyph, Glyph::Lock);
+            let arc_center = p(0.0, if locked { -5.0 / 24.0 } else { -6.0 / 24.0 });
+            let radius = s * 4.0 / 24.0;
+            let mut shackle = vec![p(-4.0 / 24.0, -1.0 / 24.0), arc_center - Vec2::new(radius, 0.0)];
+            for step in 0..=12 {
+                let angle = std::f32::consts::PI + std::f32::consts::PI * step as f32 / 12.0;
+                shackle.push(arc_center + Vec2::new(radius * angle.cos(), radius * angle.sin()));
+            }
+            if locked {
+                shackle.push(p(4.0 / 24.0, -1.0 / 24.0));
+            }
+            painter.add(Shape::line(shackle, stroke));
+            painter.circle_stroke(p(0.0, 4.0 / 24.0), s / 24.0, stroke);
         }
         Glyph::ChevronDown => {
             painter.add(Shape::line(

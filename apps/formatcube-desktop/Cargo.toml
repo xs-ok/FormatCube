@@ -27,3 +27,6 @@ formatcube-image.workspace = true
 formatcube-media.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 rfd.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_SystemInformation"] }

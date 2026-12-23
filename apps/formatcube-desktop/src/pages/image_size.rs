@@ -1,14 +1,15 @@
 //! 各图片转换页共用的宽×高尺寸设置控件。
 
-use eframe::egui::{Checkbox, DragValue, RichText, TextStyle, Ui};
+use eframe::egui::{Color32, CornerRadius, CursorIcon, DragValue, RichText, Sense, TextStyle, Ui, Vec2};
 use formatcube_image::SizeSpec;
 
+use crate::icons::{self, Glyph};
 use crate::theme;
 
 pub(crate) const MIN_SIDE: u32 = 64;
 pub(crate) const MAX_SIDE: u32 = 8192;
 
-/// 绘制“宽 × 高”两个数值框和“锁定比例”开关，返回本帧是否有改动。
+/// 绘制“宽 × 高”两个数值框和锁比例按钮，返回本帧是否有改动。
 ///
 /// 锁定比例时修改任意一边会按当前比例联动另一边；普通位图与矢量图都复用这一套设置。
 pub(crate) fn size_fields(ui: &mut Ui, id_salt: &str, size: &mut SizeSpec) -> bool {
@@ -65,13 +66,47 @@ pub(crate) fn size_fields(ui: &mut Ui, id_salt: &str, size: &mut SizeSpec) -> bo
                 }
             }
 
-            let lock_label = RichText::new("锁定比例")
-                .font(theme::regular(12.0))
-                .color(theme::TEXT_SECONDARY);
-            if ui.add(Checkbox::new(&mut size.keep_aspect, lock_label)).changed() {
+            if lock_toggle(ui, &mut size.keep_aspect) {
                 changed = true;
             }
         });
     });
     changed
+}
+
+fn lock_toggle(ui: &mut Ui, locked: &mut bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+    let painter = ui.painter();
+    let background = if *locked {
+        theme::ACCENT_SOFT
+    } else if response.hovered() {
+        theme::SIDEBAR_BG
+    } else {
+        Color32::TRANSPARENT
+    };
+    if background != Color32::TRANSPARENT {
+        painter.rect_filled(rect, CornerRadius::same(6), background);
+    }
+    let color = if *locked {
+        theme::ACCENT_TEXT
+    } else {
+        theme::TEXT_SECONDARY
+    };
+    icons::paint(
+        painter,
+        rect.center(),
+        17.0,
+        if *locked { Glyph::Lock } else { Glyph::LockOpen },
+        color,
+    );
+    let clicked = response.clicked();
+    let _ = response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(if *locked { "解锁比例" } else { "锁定比例" });
+    if clicked {
+        *locked = !*locked;
+        true
+    } else {
+        false
+    }
 }

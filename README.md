@@ -16,6 +16,8 @@
 
 目前可用的是“转为JPG”“转为MP4”和“转为MP3”；侧边栏里带“（待开发）”后缀的入口是后续版本的占位页。
 
+图片和音频批量转换会自动根据设备的逻辑核心数和当前可用内存选择并发数量；界面会显示正在转换和已完成的文件数。
+
 | 转为JPG | 转为MP4 |
 | --- | --- |
 | ![转为JPG](docs/screenshots/convert-jpg.png) | ![转为MP4](docs/screenshots/convert-mp4.png) |
@@ -186,7 +188,7 @@ cargo build -p formatcube-desktop --release
 .\scripts\package-windows.ps1
 ```
 
-当前共63个测试，覆盖图片编码、SVG渲染、背景色与透明检测、MP4参数与HDR滤镜链、MP3转换、硬件编码器选择、后台任务取消、同名文件处理与外部程序路径设置等。
+当前共66个测试，覆盖图片编码、SVG渲染、背景色与透明检测、MP4参数与HDR滤镜链、MP3转换、硬件编码器选择、后台任务取消、同名文件处理与外部程序路径设置等。
 
 发版时，先编辑`CHANGELOG.md`的`[Unreleased]`段落并提交，然后在仓库管理入口选择菜单4。脚本会更新`Cargo.toml`版本、归档更新日志、运行检查和测试、提交并创建`v*`标签。GitHub Actions生成安装包和便携包并发布GitHub Release；Release就绪后，脚本再把标签推送到CNB触发镜像发布。
 

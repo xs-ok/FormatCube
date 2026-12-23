@@ -347,15 +347,18 @@ impl FormatCubeApp {
 
         let summary = if converting {
             if cancel_requested {
-                "正在取消，等待当前文件结束…".to_owned()
+                "正在取消，等待正在处理的文件结束…".to_owned()
             } else {
-                let running_position = self
+                let running = self
                     .jpg_entries
                     .iter()
-                    .position(|entry| matches!(entry.status, JpgStatus::Running))
-                    .map(|index| index + 1)
-                    .unwrap_or((processed + 1).min(file_count));
-                format!("正在转换 {running_position}/{file_count}")
+                    .filter(|entry| matches!(entry.status, JpgStatus::Running))
+                    .count();
+                if running > 1 {
+                    format!("正在转换 {running} 个 · 已完成 {processed}/{file_count}")
+                } else {
+                    format!("正在转换 · 已完成 {processed}/{file_count}")
+                }
             }
         } else if processed > 0 {
             let mut parts = vec![format!("已完成 {done} 个")];

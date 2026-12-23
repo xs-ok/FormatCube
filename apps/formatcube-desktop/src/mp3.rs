@@ -1,11 +1,12 @@
 //! “转为 MP3”页面的数据模型与后台 FFmpeg 任务。
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
@@ -14,6 +15,7 @@ use eframe::egui;
 use formatcube_media::{self as media, AudioInfo, Mp3Options};
 
 use crate::app::FileItem;
+use crate::batch::{WorkloadKind, recommended_workers};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mp3Status {
@@ -53,7 +55,9 @@ pub enum Mp3Event {
     AllDone,
 }
 
-/// 在后台线程中依次把一批文件的音轨转为 MP3。返回事件接收端与取消令牌。
+/// 在后台线程中并发把一批文件的音轨转为 MP3。
+///
+/// 并发数量根据 CPU 核心数和可用内存自动决定；事件接收端与取消令牌的用法保持不变。
 pub fn spawn_mp3_batch(
     ctx: egui::Context,
     ffmpeg: PathBuf,
@@ -65,6 +69,8 @@ pub fn spawn_mp3_batch(
     let worker_cancel = Arc::clone(&cancel);
 
     thread::spawn(move || {
+        let mut reserved = HashSet::new();
+        let mut ready = Vec::new();
         for job in jobs {
             if worker_cancel.load(Ordering::Relaxed) {
                 let _ = sender.send(Mp3Event::Finished {
@@ -74,14 +80,67 @@ pub fn spawn_mp3_batch(
                 ctx.request_repaint();
                 continue;
             }
-            let _ = sender.send(Mp3Event::Started { index: job.index });
-            ctx.request_repaint();
-            let outcome = run_job(&ffmpeg, &job, &options, &worker_cancel, &sender, &ctx);
-            let _ = sender.send(Mp3Event::Finished {
-                index: job.index,
-                outcome,
+            match output_path(&job.input, job.index, &mut reserved) {
+                Ok((final_path, temp_path)) => ready.push((job, final_path, temp_path)),
+                Err(message) => {
+                    let _ = sender.send(Mp3Event::Started { index: job.index });
+                    let _ = sender.send(Mp3Event::Finished {
+                        index: job.index,
+                        outcome: Mp3Outcome::Failed { message },
+                    });
+                    ctx.request_repaint();
+                }
+            }
+        }
+
+        let workers = recommended_workers(WorkloadKind::Audio, ready.len());
+        if workers > 0 {
+            let next = AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    let next = &next;
+                    let ready = &ready;
+                    let sender = &sender;
+                    let ctx = &ctx;
+                    let worker_cancel = &worker_cancel;
+                    let ffmpeg = &ffmpeg;
+                    let options = &options;
+                    scope.spawn(move || {
+                        loop {
+                            let next_index = next.fetch_add(1, Ordering::Relaxed);
+                            if next_index >= ready.len() {
+                                break;
+                            }
+                            let (job, final_path, temp_path) = &ready[next_index];
+                            if worker_cancel.load(Ordering::Relaxed) {
+                                let _ = sender.send(Mp3Event::Finished {
+                                    index: job.index,
+                                    outcome: Mp3Outcome::Cancelled,
+                                });
+                                ctx.request_repaint();
+                                continue;
+                            }
+                            let _ = sender.send(Mp3Event::Started { index: job.index });
+                            ctx.request_repaint();
+                            let outcome = run_job(
+                                ffmpeg,
+                                job,
+                                options,
+                                worker_cancel,
+                                sender,
+                                ctx,
+                                final_path.clone(),
+                                temp_path.clone(),
+                            );
+                            let _ = sender.send(Mp3Event::Finished {
+                                index: job.index,
+                                outcome,
+                            });
+                            ctx.request_repaint();
+                        }
+                    });
+                }
             });
-            ctx.request_repaint();
         }
         let _ = sender.send(Mp3Event::AllDone);
         ctx.request_repaint();
@@ -90,7 +149,11 @@ pub fn spawn_mp3_batch(
     (receiver, cancel)
 }
 
-fn output_path(input: &Path) -> Result<(PathBuf, PathBuf), String> {
+fn output_path(
+    input: &Path,
+    job_index: usize,
+    reserved: &mut HashSet<String>,
+) -> Result<(PathBuf, PathBuf), String> {
     let directory = input
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -101,13 +164,13 @@ fn output_path(input: &Path) -> Result<(PathBuf, PathBuf), String> {
         .filter(|stem| !stem.is_empty())
         .ok_or_else(|| "无法从文件名推导输出文件名".to_owned())?;
     let base = directory.join(format!("{stem}.mp3"));
-    let final_path = if !base.exists() {
+    let final_path = if !base.exists() && !reserved.contains(&reservation_key(&base)) {
         base
     } else {
         let mut number = 1u32;
         loop {
             let candidate = directory.join(format!("{stem}_{number}.mp3"));
-            if !candidate.exists() {
+            if !candidate.exists() && !reserved.contains(&reservation_key(&candidate)) {
                 break candidate;
             }
             number += 1;
@@ -119,8 +182,13 @@ fn output_path(input: &Path) -> Result<(PathBuf, PathBuf), String> {
     if final_path == input {
         return Err("输出路径与输入文件相同，已拒绝覆盖".to_owned());
     }
-    let temp_path = directory.join(format!(".formatcube-{}.mp3.part", std::process::id()));
+    reserved.insert(reservation_key(&final_path));
+    let temp_path = directory.join(format!(".formatcube-{}-{job_index}.mp3.part", std::process::id()));
     Ok((final_path, temp_path))
+}
+
+fn reservation_key(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
 }
 
 fn stderr_tail(stderr: &str) -> String {
@@ -140,11 +208,9 @@ fn run_job(
     cancel: &AtomicBool,
     sender: &mpsc::Sender<Mp3Event>,
     ctx: &egui::Context,
+    final_path: PathBuf,
+    temp_path: PathBuf,
 ) -> Mp3Outcome {
-    let (final_path, temp_path) = match output_path(&job.input) {
-        Ok(paths) => paths,
-        Err(message) => return Mp3Outcome::Failed { message },
-    };
     let args = media::build_mp3_args(&job.input, &job.info, &temp_path, options);
     let mut command = media::command(ffmpeg);
     command
@@ -289,9 +355,24 @@ mod tests {
         let input = dir.path.join("song.flac");
         fs::write(&input, b"x").unwrap();
         fs::write(dir.path.join("song.mp3"), b"x").unwrap();
-        let (final_path, temp_path) = output_path(&input).unwrap();
+        let (final_path, temp_path) = output_path(&input, 0, &mut HashSet::new()).unwrap();
         assert_eq!(final_path.file_name().unwrap(), "song_1.mp3");
         assert!(temp_path.to_string_lossy().ends_with(".mp3.part"));
+    }
+
+    #[test]
+    fn output_paths_are_reserved_for_same_stem_inputs_in_one_batch() {
+        let dir = TempDir::new();
+        let first = dir.path.join("song.flac");
+        let second = dir.path.join("song.wav");
+        fs::write(&first, b"x").unwrap();
+        fs::write(&second, b"x").unwrap();
+        let mut reserved = HashSet::new();
+        let (first_path, first_temp) = output_path(&first, 0, &mut reserved).unwrap();
+        let (second_path, second_temp) = output_path(&second, 1, &mut reserved).unwrap();
+        assert_eq!(first_path.file_name().unwrap(), "song.mp3");
+        assert_eq!(second_path.file_name().unwrap(), "song_1.mp3");
+        assert_ne!(first_temp, second_temp);
     }
 
     #[test]
