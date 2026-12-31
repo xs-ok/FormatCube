@@ -13,6 +13,9 @@ use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat, ImageReader, RgbImage};
 use resvg::{tiny_skia, usvg};
 
+mod ico;
+pub use ico::{ICO_SIZES, IcoInfo, IcoTarget, encode_ico, encode_ico_targets};
+
 /// 宽高尺寸设置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SizeSpec {
@@ -125,7 +128,7 @@ pub fn decode_image(
     Ok(image)
 }
 
-fn is_svg(input: &Path) -> bool {
+pub(crate) fn is_svg(input: &Path) -> bool {
     input
         .extension()
         .and_then(|extension| extension.to_str())
@@ -137,6 +140,17 @@ fn render_svg(
     target_size: Option<SizeSpec>,
     cancel: &AtomicBool,
 ) -> Result<DynamicImage, ConvertError> {
+    let document = load_svg(input, cancel)?;
+    document.render(target_size, cancel)
+}
+
+pub(crate) struct SvgDocument {
+    tree: usvg::Tree,
+    source_width: u32,
+    source_height: u32,
+}
+
+pub(crate) fn load_svg(input: &Path, cancel: &AtomicBool) -> Result<SvgDocument, ConvertError> {
     let data = fs::read(input).map_err(|err| ConvertError::message(format!("无法打开图片：{err}")))?;
     let fonts = usvg::FontdbResolver::system();
     let resolvers = usvg::Resolvers {
@@ -155,49 +169,63 @@ fn render_svg(
     if source_width == 0 || source_height == 0 {
         return Err(ConvertError::message("SVG 尺寸无效"));
     }
-    let (width, height, scale_x, scale_y) = match target_size {
-        Some(spec) => {
-            let target_width = spec.width.clamp(1, MAX_IMAGE_LONG_EDGE);
-            let target_height = spec.height.clamp(1, MAX_IMAGE_LONG_EDGE);
-            if spec.keep_aspect {
-                let scale = (target_width as f32 / source_width as f32)
-                    .min(target_height as f32 / source_height as f32);
-                let width = ((source_width as f32 * scale).round() as u32).max(1);
-                let height = ((source_height as f32 * scale).round() as u32).max(1);
-                (width, height, scale, scale)
-            } else {
-                (
-                    target_width,
-                    target_height,
-                    target_width as f32 / source_width as f32,
-                    target_height as f32 / source_height as f32,
-                )
+    Ok(SvgDocument {
+        tree,
+        source_width,
+        source_height,
+    })
+}
+
+impl SvgDocument {
+    pub(crate) fn render(
+        &self,
+        target_size: Option<SizeSpec>,
+        cancel: &AtomicBool,
+    ) -> Result<DynamicImage, ConvertError> {
+        let (width, height, scale_x, scale_y) = match target_size {
+            Some(spec) => {
+                let target_width = spec.width.clamp(1, MAX_IMAGE_LONG_EDGE);
+                let target_height = spec.height.clamp(1, MAX_IMAGE_LONG_EDGE);
+                if spec.keep_aspect {
+                    let scale = (target_width as f32 / self.source_width as f32)
+                        .min(target_height as f32 / self.source_height as f32);
+                    let width = ((self.source_width as f32 * scale).round() as u32).max(1);
+                    let height = ((self.source_height as f32 * scale).round() as u32).max(1);
+                    (width, height, scale, scale)
+                } else {
+                    (
+                        target_width,
+                        target_height,
+                        target_width as f32 / self.source_width as f32,
+                        target_height as f32 / self.source_height as f32,
+                    )
+                }
             }
-        }
-        None => {
-            let longest = source_width.max(source_height);
-            let scale = if longest > MAX_IMAGE_LONG_EDGE {
-                MAX_IMAGE_LONG_EDGE as f32 / longest as f32
-            } else {
-                1.0
-            };
-            let width = ((source_width as f32 * scale).round() as u32).max(1);
-            let height = ((source_height as f32 * scale).round() as u32).max(1);
-            (width, height, scale, scale)
-        }
-    };
-    let mut pixmap = tiny_skia::Pixmap::new(width, height)
-        .ok_or_else(|| ConvertError::message("SVG 尺寸过大，无法渲染"))?;
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(scale_x, scale_y),
-        &mut pixmap.as_mut(),
-    );
-    check_cancel(cancel)?;
-    let pixels = pixmap.take_demultiplied();
-    let image = image::RgbaImage::from_raw(width, height, pixels)
-        .ok_or_else(|| ConvertError::message("SVG 渲染结果无效"))?;
-    Ok(DynamicImage::ImageRgba8(image))
+            None => {
+                let longest = self.source_width.max(self.source_height);
+                let scale = if longest > MAX_IMAGE_LONG_EDGE {
+                    MAX_IMAGE_LONG_EDGE as f32 / longest as f32
+                } else {
+                    1.0
+                };
+                let width = ((self.source_width as f32 * scale).round() as u32).max(1);
+                let height = ((self.source_height as f32 * scale).round() as u32).max(1);
+                (width, height, scale, scale)
+            }
+        };
+        let mut pixmap = tiny_skia::Pixmap::new(width, height)
+            .ok_or_else(|| ConvertError::message("SVG 尺寸过大，无法渲染"))?;
+        resvg::render(
+            &self.tree,
+            tiny_skia::Transform::from_scale(scale_x, scale_y),
+            &mut pixmap.as_mut(),
+        );
+        check_cancel(cancel)?;
+        let pixels = pixmap.take_demultiplied();
+        let image = image::RgbaImage::from_raw(width, height, pixels)
+            .ok_or_else(|| ConvertError::message("SVG 渲染结果无效"))?;
+        Ok(DynamicImage::ImageRgba8(image))
+    }
 }
 
 /// 把一张图片解码并写成 JPG。

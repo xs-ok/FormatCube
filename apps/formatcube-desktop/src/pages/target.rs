@@ -102,6 +102,7 @@ impl FormatCubeApp {
     pub(crate) fn target_page(&mut self, ui: &mut Ui, entry: &'static TargetEntry) {
         match entry.id {
             "image-jpg" => self.jpg_page(ui, entry),
+            "image-ico" => self.ico_page(ui, entry),
             "media-mp4" => self.mp4_page(ui, entry),
             "media-mp3" => self.mp3_page(ui, entry),
             _ => self.planned_page(ui, entry),

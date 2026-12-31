@@ -105,6 +105,15 @@ pub static TARGETS: &[TargetEntry] = &[
         stage: Stage::Ready,
     },
     TargetEntry {
+        id: "image-ico",
+        category: Category::Image,
+        label: "转为 ICO",
+        output: "ICO",
+        summary: "把图片转换为 Windows 图标，保留透明通道，可同时包含多个尺寸。",
+        accepts: &["SVG", "PNG", "WebP", "BMP", "TIFF", "GIF"],
+        stage: Stage::Ready,
+    },
+    TargetEntry {
         id: "image-png",
         category: Category::Image,
         label: "转为 PNG",
@@ -288,11 +297,11 @@ mod tests {
     }
 
     #[test]
-    fn every_category_has_six_entries() {
-        for category in Category::ALL {
-            assert_eq!(category_targets(category).count(), 6, "{category:?}");
-        }
-        assert_eq!(TARGETS.len(), 18);
+    fn every_category_has_expected_entries() {
+        assert_eq!(category_targets(Category::Image).count(), 7);
+        assert_eq!(category_targets(Category::Media).count(), 6);
+        assert_eq!(category_targets(Category::Document).count(), 6);
+        assert_eq!(TARGETS.len(), 19);
     }
 
     #[test]
@@ -302,7 +311,7 @@ mod tests {
             .filter(|entry| entry.stage == Stage::Ready)
             .map(|entry| entry.id)
             .collect();
-        assert_eq!(ready, ["image-jpg", "media-mp4", "media-mp3"]);
+        assert_eq!(ready, ["image-jpg", "image-ico", "media-mp4", "media-mp3"]);
         assert!(find_target("image-jpg").is_some());
         assert!(find_target("nope").is_none());
     }

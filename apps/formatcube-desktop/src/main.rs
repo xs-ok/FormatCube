@@ -4,6 +4,7 @@ mod app;
 mod batch;
 mod color;
 mod convert;
+mod ico;
 mod icons;
 mod mp3;
 mod mp4;

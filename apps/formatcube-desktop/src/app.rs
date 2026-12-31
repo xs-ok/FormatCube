@@ -16,6 +16,7 @@ use formatcube_image::{JpegOptions as EngineJpegOptions, SizeSpec};
 use formatcube_media::{HardwareProbes, Mp3Options, Mp4Options};
 
 use crate::convert::{ConflictPolicy, ConvertEvent, ConvertOutcome, JpegJob, spawn_jpeg_batch};
+use crate::ico::{IcoEntry, IcoEvent, IcoJob, IcoOptions, IcoOutcome, IcoStatus, spawn_ico_batch};
 use crate::icons::{self, Glyph};
 use crate::mp3::{Mp3Entry, Mp3Event, Mp3Job, Mp3Outcome, Mp3Status, spawn_mp3_batch};
 use crate::mp4::{Mp4Entry, Mp4Event, Mp4Job, Mp4Outcome, Mp4Status, spawn_mp4_batch};
@@ -259,6 +260,12 @@ pub struct FormatCubeApp {
     pub(crate) jpg_output_dir: Option<PathBuf>,
     pub(crate) jpg_hex_input: String,
     pub(crate) jpg_color_panel_open: bool,
+    pub(crate) ico_entries: Vec<IcoEntry>,
+    pub(crate) ico_notice: Option<String>,
+    pub(crate) ico_options: IcoOptions,
+    pub(crate) ico_receiver: Option<Receiver<IcoEvent>>,
+    pub(crate) ico_cancel: Option<Arc<AtomicBool>>,
+    pub(crate) ico_output_dir: Option<PathBuf>,
     pub(crate) mp4_entries: Vec<Mp4Entry>,
     pub(crate) mp4_notice: Option<String>,
     pub(crate) mp4_options: Mp4Options,
@@ -334,6 +341,9 @@ impl FormatCubeApp {
                         app.jpg_options.background = [47, 111, 237];
                         app.jpg_hex_input = crate::color::to_hex(app.jpg_options.background);
                     }
+                    "ico-split" => {
+                        app.ico_options.file_mode = 1;
+                    }
                     _ => {}
                 }
             }
@@ -365,6 +375,12 @@ impl FormatCubeApp {
                             app.poll_conversion();
                             std::thread::sleep(std::time::Duration::from_millis(10));
                         }
+                    }
+                }
+                "ico" => {
+                    app.open_target("image-ico");
+                    if !files.is_empty() {
+                        app.add_to_ico(files);
                     }
                 }
                 "mp4" | "mp4-done" => {
@@ -435,6 +451,12 @@ impl FormatCubeApp {
             jpg_output_dir: None,
             jpg_hex_input: "#FFFFFF".to_owned(),
             jpg_color_panel_open: false,
+            ico_entries: Vec::new(),
+            ico_notice: None,
+            ico_options: IcoOptions::default(),
+            ico_receiver: None,
+            ico_cancel: None,
+            ico_output_dir: None,
             mp4_entries: Vec::new(),
             mp4_notice: None,
             mp4_options: Mp4Options::default(),
@@ -541,6 +563,13 @@ impl FormatCubeApp {
                     self.jpg_notice = Some("转换进行中，完成或取消后再添加文件。".to_owned());
                 } else {
                     self.add_to_jpg(paths);
+                }
+            }
+            Page::Target("image-ico") => {
+                if self.ico_receiver.is_some() {
+                    self.ico_notice = Some("转换进行中，完成或取消后再添加文件。".to_owned());
+                } else {
+                    self.add_to_ico(paths);
                 }
             }
             Page::Target("media-mp4") => {
@@ -680,6 +709,147 @@ impl FormatCubeApp {
             ConvertEvent::AllDone => {
                 self.jpg_receiver = None;
                 self.jpg_cancel = None;
+            }
+        }
+    }
+
+    // ── ICO 批量转换 ──────────────────────────────────────────────────────
+
+    pub(crate) fn add_to_ico(&mut self, paths: Vec<PathBuf>) -> usize {
+        if self.ico_receiver.is_some() {
+            return 0;
+        }
+        let mut ignored = 0;
+        let accepts = find_target("image-ico").map(|entry| entry.accepts).unwrap_or(&[]);
+        for path in paths {
+            if !path.is_file() {
+                ignored += 1;
+                continue;
+            }
+            let item = FileItem::from_path(path);
+            let supported = accepts
+                .iter()
+                .any(|format| format.eq_ignore_ascii_case(&item.format));
+            if !supported {
+                ignored += 1;
+                continue;
+            }
+            if self.ico_entries.iter().any(|entry| entry.file.path == item.path) {
+                continue;
+            }
+            self.ico_entries.push(IcoEntry::pending(item));
+        }
+        self.ico_notice = (ignored > 0).then(|| {
+            format!("已忽略 {ignored} 个不支持的文件：需要 PNG、WebP、BMP、TIFF、GIF 或 SVG 图片。")
+        });
+        ignored
+    }
+
+    pub(crate) fn is_ico_cancel_requested(&self) -> bool {
+        self.ico_cancel
+            .as_ref()
+            .map(|token| token.load(Ordering::Relaxed))
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn start_ico_conversion(&mut self, ctx: &egui::Context) {
+        if self.ico_receiver.is_some() || self.ico_entries.is_empty() {
+            return;
+        }
+        if self.ico_options.output_mode == 1 && self.ico_output_dir.is_none() {
+            self.ico_notice = Some("请先选择输出文件夹。".to_owned());
+            return;
+        }
+        if self.ico_options.selected_count() == 0 {
+            self.ico_notice = Some("请至少选择一个输出尺寸。".to_owned());
+            return;
+        }
+        let output_dir = if self.ico_options.output_mode == 1 {
+            self.ico_output_dir.clone()
+        } else {
+            None
+        };
+        let jobs: Vec<IcoJob> = self
+            .ico_entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| IcoJob {
+                index,
+                input: entry.file.path.clone(),
+            })
+            .collect();
+        for entry in &mut self.ico_entries {
+            entry.status = IcoStatus::Pending;
+        }
+        let (receiver, cancel) = spawn_ico_batch(ctx.clone(), jobs, self.ico_options.clone(), output_dir);
+        self.ico_receiver = Some(receiver);
+        self.ico_cancel = Some(cancel);
+        self.ico_notice = None;
+    }
+
+    pub(crate) fn cancel_ico_conversion(&mut self) {
+        if let Some(token) = &self.ico_cancel {
+            token.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn choose_ico_output_dir(&mut self) {
+        let mut dialog = rfd::FileDialog::new().set_title("选择 ICO 输出文件夹 · 格式魔方");
+        if let Some(dir) = &self.ico_output_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        match dialog.pick_folder() {
+            Some(dir) => {
+                self.ico_output_dir = Some(dir);
+                self.ico_options.output_mode = 1;
+            }
+            None => {
+                if self.ico_output_dir.is_none() {
+                    self.ico_options.output_mode = 0;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn poll_ico_conversion(&mut self) {
+        let events: Vec<IcoEvent> = match &self.ico_receiver {
+            Some(receiver) => receiver.try_iter().collect(),
+            None => return,
+        };
+        for event in events {
+            self.apply_ico_event(event);
+        }
+    }
+
+    fn apply_ico_event(&mut self, event: IcoEvent) {
+        match event {
+            IcoEvent::Started { index } => {
+                if let Some(entry) = self.ico_entries.get_mut(index) {
+                    entry.status = IcoStatus::Running;
+                }
+            }
+            IcoEvent::Finished { index, outcome } => {
+                let Some(entry) = self.ico_entries.get_mut(index) else {
+                    return;
+                };
+                entry.status = match outcome {
+                    IcoOutcome::Done {
+                        outputs,
+                        bytes,
+                        skipped,
+                    } => IcoStatus::Done {
+                        outputs,
+                        bytes,
+                        skipped,
+                    },
+                    IcoOutcome::Skipped { outputs } => IcoStatus::Skipped { outputs },
+                    IcoOutcome::Failed { message } => IcoStatus::Failed { message },
+                    IcoOutcome::Cancelled => IcoStatus::Cancelled,
+                };
+            }
+            IcoEvent::AllDone => {
+                self.ico_receiver = None;
+                self.ico_cancel = None;
             }
         }
     }
@@ -1196,6 +1366,7 @@ impl FormatCubeApp {
 impl eframe::App for FormatCubeApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.poll_conversion();
+        self.poll_ico_conversion();
         self.poll_hardware_probe();
         self.poll_mp4_conversion();
         self.poll_mp3_conversion();
@@ -1338,6 +1509,27 @@ mod tests {
         assert!(!app.jpg_entries[0].has_transparency);
         assert!(app.jpg_entries[1].has_transparency);
         assert!(app.jpg_entries[2].has_transparency);
+    }
+
+    #[test]
+    fn ico_page_only_accepts_declared_sources() {
+        let dir = TempDir::new();
+        let png = dir.file("a.png");
+        let svg = dir.file("b.svg");
+        let jpg = dir.file("c.jpg");
+        let psd = dir.file("d.psd");
+        let mut app = FormatCubeApp::default_state();
+        app.page = Page::Target("image-ico");
+
+        let ignored = app.add_to_ico(vec![png, svg, jpg, psd]);
+        assert_eq!(ignored, 2);
+        let formats: Vec<_> = app
+            .ico_entries
+            .iter()
+            .map(|entry| entry.file.format.as_str())
+            .collect();
+        assert_eq!(formats, ["PNG", "SVG"]);
+        assert!(app.ico_notice.as_deref().unwrap().contains("2 个"));
     }
 
     #[test]

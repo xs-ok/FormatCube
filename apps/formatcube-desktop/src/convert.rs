@@ -309,7 +309,7 @@ fn convert_prepared(
     outcome
 }
 
-fn commit_output(temp: &Path, final_path: &Path, conflict: ConflictPolicy) -> Result<(), String> {
+pub(crate) fn commit_output(temp: &Path, final_path: &Path, conflict: ConflictPolicy) -> Result<(), String> {
     if conflict == ConflictPolicy::Overwrite {
         match fs::rename(temp, final_path) {
             Ok(()) => return Ok(()),
